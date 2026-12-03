@@ -228,6 +228,18 @@ class AFRepository:
                WHERE patient=? AND stream=? AND profile_key=? ORDER BY cell_end LIMIT 1""", (*scope, key),
         ).fetchone()
 
+    def cell_versions_as_of(self, scope, key, since, until, cutoff):
+        rows = self.db.execute(
+            """WITH eligible AS (
+                   SELECT body,cell_end,row_number() OVER(PARTITION BY cell_id ORDER BY version DESC) rank
+                   FROM af_temporal_cell_versions WHERE patient=? AND stream=? AND profile_key=?
+                   AND cell_end>? AND cell_end<=? AND decision_watermark<=? AND available_at<=?
+               )
+               SELECT body FROM eligible WHERE rank=1 ORDER BY cell_end""",
+            (*scope, key, since, until, until, cutoff),
+        )
+        return [json.loads(row["body"]) for row in rows]
+
     def cell_heads(self, scope, key, watermark, *, since):
         return self.db.execute(
             """SELECT v.body FROM af_temporal_cell_heads h JOIN af_temporal_cell_versions v

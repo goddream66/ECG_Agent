@@ -59,6 +59,8 @@ def project_pending(store, scope):
                     available_by=state["as_of_availability_time"],
                 )
             ]
+            evidence_ids.extend(refs["af_burden_evidence_ids"])
+            evidence_ids.extend(refs["af_episode_evidence_ids"])
             return repo.commit(scope, state, expected_version=repo.head_version(scope), through=target,
                                components=components, evidence_ids=evidence_ids)
     except (ValueError, RuntimeError) as exc:

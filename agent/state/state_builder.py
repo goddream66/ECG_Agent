@@ -6,8 +6,9 @@ from agent.repositories.alert_repository import AlertRepository
 from agent.repositories.projection_repository import ProjectionRepository
 from agent.repositories.event_repository import EventRepository
 from agent.schema import shift, stable_id
+from .af_burden import project_burdens
 from .schema import PatientStateSnapshot, UnresolvedItem
-from .state_projector import coverage_summary, current_physiology
+from .state_projector import alert_summary, coverage_summary, current_physiology
 from .temporal_aggregation import measurement_summary, seconds, summarize_measurements
 
 TRACKER_VERSION = "1.0"
@@ -69,8 +70,15 @@ def monitoring_state(store, scope, until, available_by, *, previous_baseline=Non
     events = sorted((episode.payload for episode in episodes if episode.provenance["source"] == "operational"),
                     key=lambda event: event["start"], reverse=True)
     af_episodes = [episode.payload for episode in episodes if episode.provenance["source"] == "af"]
-    alerts = AlertRepository(store).recent(scope, snapshot_end, available_by)
-    evidence_watermark = ProjectionRepository(store).evidence_watermark(scope, snapshot_end, available_by)
+    alerts = AlertRepository(store).recent(scope, snapshot_end, available_by, for_state=True)
+    projection = ProjectionRepository(store)
+    updates = projection.af_coverage_updates(scope, snapshot_end, available_by)
+    burdens = project_burdens(store, scope, first, snapshot_end, available_by, updates)
+    if any(item["value"] is None for item in burdens):
+        unresolved.append("af_burden_not_estimable")
+    if any(item["quality_status"] == "partial" for item in burdens):
+        unresolved.append("partial_af_burden_coverage")
+    evidence_watermark = projection.evidence_watermark(scope, snapshot_end, available_by)
     release_time = release["available_at"] if snapshot_end > end else latest["processed"]
     knowledge = max(latest["processed"], release_time, evidence_watermark or latest["processed"],
                     max((episode.availability_time for episode in episodes), default=latest["processed"]),
@@ -89,7 +97,8 @@ def monitoring_state(store, scope, until, available_by, *, previous_baseline=Non
         current_physiological_state=current_physiology(usable, snapshot_end, profile["short_seconds"]),
         short_term_state=summarize_measurements(rows, short_start, end),
         medium_term_state=summarize_measurements(rows, start, end),
-        long_term_state={"baseline": baseline, "af_burden": None},
+        long_term_state={"baseline": baseline, "af_burden": burdens[0]["value"] if len(burdens) == 1 else None,
+                         "af_burden_metrics": burdens},
         trend=trend,
         event_summary={
             "episode_refs": [episode.reference() for episode in episodes],
@@ -101,10 +110,7 @@ def monitoring_state(store, scope, until, available_by, *, previous_baseline=Non
                 for event in af_episodes
             ],
         },
-        alert_summary={
-            "recent_event_ids": [event["event_id"] for event in events if event["alert"] is not None],
-            "alert_refs": [alert.reference() for alert in alerts],
-        },
+        alert_summary=alert_summary(alerts, events, knowledge),
         data_coverage=coverage,
         unresolved_items=unresolved,
         source_refs={
@@ -113,6 +119,11 @@ def monitoring_state(store, scope, until, available_by, *, previous_baseline=Non
                 window_id for episode in episodes for window_id in episode.source_window_refs
             )),
             "alert_window_ids": list(dict.fromkeys(alert.source_window_id for alert in alerts)),
+            "af_burden_evidence_ids": [burden["evidence_object_id"] for burden in burdens],
+            "af_episode_evidence_ids": projection.af_episode_evidence_ids(
+                scope, [{"event_id": event["event_id"], "event_version": event["event_version"]} for event in af_episodes],
+                until=snapshot_end, available_by=knowledge,
+            ) if af_episodes else [],
         },
     ).to_dict()
     return state, snapshot_anchor_ids(state)

@@ -406,6 +406,8 @@ def test_aggregation_migration_preserves_legacy_episode_heads(tmp_path):
             store.db.execute("DROP TABLE replay_source_releases")
             store.db.execute("DROP TABLE af_temporal_cell_heads")
             store.db.execute("DROP TABLE af_temporal_cell_versions")
+            store.db.execute("DROP INDEX af_coverage_evidence_asof")
+            store.db.execute("DROP INDEX af_episode_evidence_identity")
             store.db.execute("DELETE FROM schema_migrations WHERE version>=6")
             store.db.execute("UPDATE state_repository_schema SET version=5")
             store.db.execute("PRAGMA user_version=5")
@@ -523,3 +525,71 @@ def test_known_negative_bridge_counts_only_positive_cells(tmp_path):
         assert episode["support_intervals"] == [
             [shift(START, 0), shift(START, 10)], [shift(START, 15), shift(START, 25)],
         ]
+
+
+def test_af_burden_projects_coverage_without_episode_and_retains_earlier_version(tmp_path):
+    with StateStore(tmp_path / "burden.sqlite3") as store:
+        windows = load(store, 4)
+        project_pending(store, SCOPE)
+        profile = replace(PROFILE, activation_windows=2, activation_seconds=10, temporal_cells={}, af_burden={
+            "period_seconds": 25, "included_statuses": ["active", "interrupted", "closed"],
+        })
+        original = [observation(window, "non_AF_or_other") for window in windows]
+        stats = replay_af(store, SCOPE, profile, observations=original)
+        assert stats["episode_versions_written"] == 0
+        snapshot = project_pending(store, SCOPE)
+        assert snapshot["long_term_state"]["af_burden"] == 0
+        initial, = snapshot["long_term_state"]["af_burden_metrics"]
+        assert initial["denominator_seconds"] == 25 and initial["quality_status"] == "complete"
+        assert not initial["included_event_ids"]
+        updates = [observation(window, "AF_suspected", revision="2", supersedes=prior.observation_id)
+                   for window, prior in zip(windows[:2], original[:2])]
+        replay_af(store, SCOPE, profile, observations=updates)
+        revised = project_pending(store, SCOPE)
+        burden, = revised["long_term_state"]["af_burden_metrics"]
+        assert (burden["numerator_seconds"], burden["denominator_seconds"], burden["value"]) == (10, 20, 0.5)
+        assert burden["included_event_versions"][0]["event_version"] == revised["event_summary"]["af_episode_refs"][0]["event_version"]
+        assert burden["coverage_ratio"] == 0.8
+        assert burden["excluded_intervals"] == [{
+            "start": shift(START, 10), "end": shift(START, 15), "reason": "no_determinate_af_cell",
+        }]
+        assert "partial_af_burden_coverage" in revised["unresolved_items"]
+        repository = ProjectionRepository(store)
+        historical = repository.recorded(SCOPE, windows[-1].end, snapshot["generated_at"])
+        assert historical["long_term_state"] == snapshot["long_term_state"]
+        with store.transaction(write=True):
+            as_of = run_task(store, Task(*SCOPE, "state", windows[-1].end,
+                                          available_by=snapshot["generated_at"]))["result"]
+        assert as_of["long_term_state"]["af_burden_metrics"] == [initial]
+        evidence_ids = {row[0] for row in store.db.execute(
+            "SELECT object_id FROM state_snapshot_evidence WHERE snapshot_id=?", (revised["snapshot_id"],),
+        )}
+        assert burden["evidence_object_id"] in evidence_ids
+        episode_evidence, = revised["source_refs"]["af_episode_evidence_ids"]
+        assert episode_evidence in evidence_ids
+        saved = store.db.execute("SELECT body FROM evidence_objects WHERE object_id=?", (episode_evidence,)).fetchone()
+        assert json.loads(saved["body"])["payload"]["event_version"] == burden["included_event_versions"][0]["event_version"]
+
+
+def test_af_burden_does_not_mix_profiles_or_fill_unclassified_rhythm(tmp_path):
+    with StateStore(tmp_path / "burden-scope.sqlite3") as store:
+        windows = load(store, 3)
+        profile = replace(PROFILE, activation_windows=1, activation_seconds=5, temporal_cells={}, af_burden={
+            "period_seconds": 20, "denominator_definition": "elapsed_monitoring_duration", "included_statuses": ["active"],
+        })
+        replay_af(store, SCOPE, profile, observations=[observation(windows[0], "AF_suspected")])
+        first, = project_pending(store, SCOPE)["long_term_state"]["af_burden_metrics"]
+        assert first["denominator_seconds"] == 20
+        assert first["determinate_rhythm_seconds"] == 10
+        assert first["uncertainty"]["lower_bound"]
+        other = replace(profile, profile_id="valid-signal", af_burden={
+            "period_seconds": 20, "denominator_definition": "valid_monitoring_duration",
+        })
+        replay_af(store, SCOPE, other)
+        projected = project_pending(store, SCOPE)["long_term_state"]
+        assert projected["af_burden"] is None
+        metrics = {item["af_profile_id"]: item for item in projected["af_burden_metrics"]}
+        incomplete = metrics["valid-signal"]
+        assert incomplete["denominator_seconds"] == 20 and incomplete["value"] is None
+        assert incomplete["uncertainty"]["reason"] == "valid_signal_contains_unclassified_rhythm"
+        assert metrics[profile.profile_id] == first

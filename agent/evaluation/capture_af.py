@@ -67,6 +67,7 @@ def reference_support(record, annotation, mask, tolerance):
                 "censored": (item["duration_audit_status"] != "within_tolerance"
                              or duration(projected) + 1e-6 < duration([interval])),
                 "duration_audit_status": item["duration_audit_status"],
+                "boundary_points_seconds": {"onset": interval[0], "termination": interval[1]},
             })
     return references
 

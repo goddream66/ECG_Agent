@@ -46,14 +46,21 @@ class AlertRepository:
         ).fetchone()
         return AlertRecord(**json.loads(row["body"])) if row else None
 
-    def recent(self, scope, until, available_by):
+    def recent(self, scope, until, available_by, *, for_state=False):
         rows = self.store.db.execute(
             """WITH ranked AS (
-                   SELECT body, event_time, alert_id,
+                   SELECT body,event_time,alert_id,available_at,
                           row_number() OVER(PARTITION BY alert_id ORDER BY alert_version DESC) AS rank
                    FROM alert_versions WHERE patient=? AND stream=? AND event_time<=? AND available_at<=?
-               ) SELECT body FROM ranked WHERE rank=1 ORDER BY event_time DESC,alert_id LIMIT 20""",
-            (*scope, until, available_by),
+               ), heads AS (
+                   SELECT body,event_time,alert_id,
+                          row_number() OVER(ORDER BY event_time DESC,alert_id) AS recent_rank,
+                          row_number() OVER(ORDER BY available_at DESC,alert_id) AS newest_version_rank
+                   FROM ranked WHERE rank=1
+               ) SELECT body FROM heads WHERE recent_rank<=20 OR
+                   (? AND (newest_version_rank=1 OR json_extract(body,'$.status') IN ('open','acknowledged')))
+               ORDER BY recent_rank""",
+            (*scope, until, available_by, for_state),
         )
         return [AlertRecord(**json.loads(row["body"])) for row in rows]
 

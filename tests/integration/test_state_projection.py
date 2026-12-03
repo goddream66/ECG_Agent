@@ -1,3 +1,4 @@
+from dataclasses import replace
 import sqlite3
 import json
 from contextlib import closing
@@ -5,6 +6,7 @@ from contextlib import closing
 import numpy as np
 import pytest
 
+from agent.cli import main
 from agent.core import Task, run_task
 from agent.patient_state import project_pending
 from agent.proactive import ProactiveEngine
@@ -136,3 +138,35 @@ def test_late_revision_rebuilds_historical_trend_bucket(tmp_path):
         row = store.db.execute("SELECT body FROM state_components WHERE id=?", (revised,)).fetchone()
         assert json.loads(row["body"])["mean_hr_bpm"] == 70
         assert snapshot["trend"]["mean_hr_bpm"] == 60
+
+
+def test_patient_summary_pins_explicit_contexts_and_never_reads_other_patient(tmp_path, capsys):
+    path = tmp_path / "contexts.sqlite3"
+    with StateStore(path) as store:
+        first = signal(0)
+        second = replace(first, stream_id="secondary", time_basis="acquisition")
+        outsider = replace(first, patient_id="other-patient", stream_id="external")
+        for window in (first, second, outsider):
+            acquire(store, window)
+            project_pending(store, (window.patient_id, window.stream_id))
+        previous = now()
+        acquire(store, signal(1))
+        project_pending(store, SCOPE)
+    args = [
+        "--db", str(path), "patient-summary", "--patient", SCOPE[0],
+        "--context", SCOPE[1], "--context", "secondary", "--context", "external",
+        "--until", shift(START, 30), "--available-by", previous,
+    ]
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["scope_type"] == "patient" and report["monitoring_context_id"] is None
+    assert report["as_of_event_time"] is None
+    assert report["unavailable_context_ids"] == ["external"]
+    assert report["snapshot_status"] == "partial"
+    assert [(row["monitoring_context_id"], row["time_domain_id"], row["state_version"])
+            for row in report["contexts"]] == [(SCOPE[1], "replay", 1), ("secondary", "acquisition", 1)]
+    assert len(report["source_refs"]["recorded_context_snapshots"]) == 2
+    assert main(args[:-2]) == 0
+    later = json.loads(capsys.readouterr().out)
+    assert later["contexts"][0]["state_version"] > report["contexts"][0]["state_version"]
+    assert later["snapshot_id"] != report["snapshot_id"]

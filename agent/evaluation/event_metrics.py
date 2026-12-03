@@ -69,9 +69,14 @@ def score_episodes(predictions, references, benchmark_mask, iou_threshold, *, sy
     n, m = len(pids), len(rids)
     scores = np.zeros((n, m))
     cardinality_weight = min(n, m) + 1
+    predicted_overlap = dict.fromkeys(pids, 0)
+    reference_overlap = dict.fromkeys(rids, 0)
     for i, pid in enumerate(pids):
         for j, rid in enumerate(rids):
             shared = duration(intersection(pred[pid], ref[rid]))
+            if shared:
+                predicted_overlap[pid] += 1
+                reference_overlap[rid] += 1
             iou = shared / (duration(pred[pid]) + duration(ref[rid]) - shared)
             if iou >= iou_threshold:
                 scores[i, j] = cardinality_weight + iou
@@ -80,6 +85,18 @@ def score_episodes(predictions, references, benchmark_mask, iou_threshold, *, sy
         for i, j in zip(*linear_sum_assignment(scores, maximize=True)) if scores[i, j] > 0
     ] if n and m else []
     matched = len(matches)
+    pred_objects = {item["id"]: item for item in predictions}
+    ref_objects = {item["id"]: item for item in references}
+    errors = {"onset": [], "termination": []}
+    for match in matches:
+        prediction, reference = (pred_objects[match["prediction_id"]], ref_objects[match["reference_id"]])
+        for boundary in errors:
+            predicted = observable_boundary(prediction, boundary, mask)
+            observed = observable_boundary(reference, boundary, mask)
+            if predicted is not None and observed is not None:
+                error = predicted - observed
+                match[f"{boundary}_support_error_seconds"] = error
+                errors[boundary].append(error)
     predicted_support = normalize(part for episode in predictions for part in episode["intervals"])
     reference_support = normalize(part for episode in references for part in episode["intervals"])
     predicted_scored = list(intersection(predicted_support, mask))
@@ -89,6 +106,9 @@ def score_episodes(predictions, references, benchmark_mask, iou_threshold, *, sy
     eligible_seconds = duration(intersection(normalize(system_eligible), mask)) if system_eligible is not None else None
     return {
         "matches": matches, "tp": matched, "fp": n - matched, "fn": m - matched,
+        "reference_events_with_multiple_prediction_overlaps": sum(count > 1 for count in reference_overlap.values()),
+        "prediction_events_with_multiple_reference_overlaps": sum(count > 1 for count in predicted_overlap.values()),
+        "boundary_support_errors": {boundary: summarize_boundaries(values) for boundary, values in errors.items()},
         "event_f1": 2 * matched / (n + m) if n + m else None,
         "event_sensitivity": matched / m if m else None, "event_ppv": matched / n if n else None,
         "false_events_per_hour": (n - matched) * 3600 / scored_seconds,
@@ -108,6 +128,28 @@ def score_episodes(predictions, references, benchmark_mask, iou_threshold, *, sy
         "excluded_prediction_ids": excluded_pred, "excluded_reference_ids": excluded_ref,
         "iou_threshold": iou_threshold,
     }
+
+
+def observable_boundary(episode, boundary, mask):
+    value = episode.get("boundary_points_seconds", {}).get(boundary)
+    if value is None:
+        return None
+    if type(value) not in (int, float) or not isfinite(value):
+        raise ValueError("boundary points must be finite seconds")
+    intervals = intersection(normalize(episode["intervals"]), mask)
+    if boundary == "onset":
+        return value if any(start <= value < end for start, end in intervals) else None
+    return value if any(start < value <= end for start, end in intervals) else None
+
+
+def summarize_boundaries(values):
+    if not values:
+        return {"count": 0, "mae": None, "median_absolute_error": None, "signed_bias": None,
+                "absolute_error_p90": None, "absolute_error_p95": None}
+    errors = np.abs(values)
+    return {"count": len(values), "mae": float(np.mean(errors)), "median_absolute_error": float(np.median(errors)),
+            "signed_bias": float(np.mean(values)), "absolute_error_p90": float(np.percentile(errors, 90)),
+            "absolute_error_p95": float(np.percentile(errors, 95))}
 
 
 def main(argv=None):

@@ -53,9 +53,60 @@ class BaselineSummary(MeasurementSummary):
     computed_through: str
 
 
+@dataclass(frozen=True)
+class AFBurdenProfile:
+    period_seconds: int
+    denominator_definition: str = "configured_eligible_duration"
+    included_statuses: tuple[str, ...] = ("closed",)
+    minimum_coverage_ratio: float = 0
+
+    def __post_init__(self):
+        if type(self.period_seconds) is not int or self.period_seconds < 5:
+            raise ValueError("AF burden period must be an integer of at least five seconds")
+        if self.denominator_definition not in {
+            "configured_eligible_duration", "elapsed_monitoring_duration", "valid_monitoring_duration",
+        }:
+            raise ValueError("unsupported AF burden denominator")
+        statuses = self.included_statuses
+        allowed = {"closed", "active", "interrupted", "censored"}
+        if not isinstance(statuses, (list, tuple)) or not statuses or any(
+            not isinstance(status, str) or status not in allowed for status in statuses
+        ):
+            raise ValueError("AF burden requires at least one supported episode status")
+        threshold = self.minimum_coverage_ratio
+        if type(threshold) not in (int, float) or not isfinite(threshold) or not 0 <= threshold <= 1:
+            raise ValueError("AF burden coverage threshold must be in [0,1]")
+        object.__setattr__(self, "included_statuses", tuple(sorted(set(statuses))))
+
+
+class BurdenMetric(TypedDict):
+    af_profile_id: str
+    af_profile_version: str
+    metric_code: str
+    unit: str
+    value: float | None
+    numerator_seconds: float
+    denominator_seconds: float | None
+    denominator_definition: str
+    period_start_time: str
+    period_end_time: str
+    included_event_ids: list[str]
+    included_event_versions: list[dict]
+    excluded_intervals: list[dict]
+    coverage_ratio: float
+    determinate_rhythm_seconds: float
+    quality_status: Literal["complete", "partial", "not_estimable"]
+    calculation_method: str
+    calculation_version: str
+    uncertainty: dict
+    evidence_object_id: str
+    coverage_decision_watermark: str
+
+
 class LongTermState(TypedDict):
     baseline: BaselineSummary
     af_burden: float | None
+    af_burden_metrics: list[BurdenMetric]
 
 
 class EventReference(TypedDict):
@@ -89,6 +140,14 @@ class AlertReference(TypedDict):
 class AlertSummary(TypedDict):
     alert_refs: list[AlertReference]
     recent_event_ids: list[str]
+    active_alert_ids: list[str]
+    recent_alert_ids: list[str]
+    active_alert_count: int
+    unresolved_alert_count: int
+    latest_alert_time: str | None
+    latest_alert_status: str | None
+    source_event_ids: list[str]
+    updated_at: str
 
 
 class SourceReferences(TypedDict):
@@ -96,6 +155,8 @@ class SourceReferences(TypedDict):
     coverage_window_ids: list[str]
     event_window_ids: list[str]
     alert_window_ids: list[str]
+    af_burden_evidence_ids: list[str]
+    af_episode_evidence_ids: list[str]
 
 
 class DataCoverageSummary(TypedDict):
@@ -112,7 +173,8 @@ class DataCoverageSummary(TypedDict):
     valid_window_count: int
 
 
-UnresolvedItem = Literal["baseline_not_ready", "insufficient_valid_coverage", "latest_signal_unusable"]
+UnresolvedItem = Literal["baseline_not_ready", "insufficient_valid_coverage", "latest_signal_unusable",
+                         "af_burden_not_estimable", "partial_af_burden_coverage"]
 
 
 @dataclass(frozen=True)

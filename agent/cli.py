@@ -20,6 +20,7 @@ from .repositories.migrations import MigrationError
 from .repositories.projection_repository import ProjectionRepository
 from .repositories.sqlite_state_repository import StateStore
 from .schema import encode, now, timestamp
+from .state.patient_projection import patient_summary
 from .streaming.replay_engine import ingest
 from .trackers.health_state_tracker import project_pending
 
@@ -62,6 +63,11 @@ def parser():
     dataset.add_argument("--visible-until", type=int, help="exclusive replay watermark in stream samples")
     dataset.add_argument("--rhythm-model-manifest", help="frozen, locally supplied ECGFounder AF head manifest")
     dataset.add_argument("--rhythm-device", default="cpu", choices=("cpu", "cuda"))
+    patient = commands.add_parser("patient-summary", help="query recorded state for an explicit set of patient contexts")
+    patient.add_argument("--patient", required=True)
+    patient.add_argument("--context", action="append", required=True, help="monitoring context ID, repeat as needed")
+    patient.add_argument("--until", type=timestamp)
+    patient.add_argument("--available-by", type=timestamp)
     project = commands.add_parser("project", help="recover a pending local state projection")
     project.add_argument("--patient", required=True)
     project.add_argument("--stream", required=True)
@@ -115,6 +121,8 @@ def main(argv=None):
                     since=args.since, event_id=args.event_id, available_by=args.available_by,
                     state_mode=args.state_mode,
                 )
+            elif args.command == "patient-summary":
+                result = patient_summary(store, args.patient, args.context, until=args.until, available_by=args.available_by)
             elif args.command == "alert-update":
                 scope = args.patient, args.stream
                 result = AlertLifecycle(store).transition(

@@ -205,6 +205,10 @@ def test_alert_versions_with_independent_status_and_as_of_query(tmp_path, capsys
         current, = query(store, "alerts", 30)["result"]
         assert current["status"] == "acknowledged"
         state = query(store, "state", 30, state_mode="recorded")["result"]
+        assert state["alert_summary"]["active_alert_ids"] == [opened["alert_id"]]
+        assert state["alert_summary"]["latest_alert_status"] == "acknowledged"
+        assert state["alert_summary"]["unresolved_alert_count"] == 1
+        assert state["alert_summary"]["source_event_ids"] == [opened["evidence_refs"][0]["event_id"]]
         assert state["alert_summary"]["alert_refs"] == [
             {"alert_id": opened["alert_id"], "alert_version": 2, "status": "acknowledged"},
         ]

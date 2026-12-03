@@ -101,11 +101,14 @@ def summarize_cells(record, config, profile, scope, cells):
         )
         for episode in evaluate_drafts(drafts, profile, watermark=watermark, complete=True):
             if episode["activation_assessment"]["satisfied"]:
+                points = {"onset": seconds(ORIGIN, episode["start"])}
+                if episode["status"] == "closed":
+                    points["termination"] = seconds(ORIGIN, episode["end"])
                 predicted.append({
                     "id": episode["member_cell_ids"][0],
                     "intervals": seconds_intervals(episode["support_intervals"]),
                     "censored": episode["left_censored"] or episode["right_censored"],
-                    "boundary_semantics": "temporal_cell_support",
+                    "boundary_semantics": "temporal_cell_support", "boundary_points_seconds": points,
                 })
     observed = seconds_intervals((row["start"], row["end"]) for row in fused if row["state"] != "unobservable")
     return {

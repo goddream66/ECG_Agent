@@ -2,6 +2,7 @@
 
 from collections import deque
 from contextlib import closing
+from dataclasses import asdict
 import json
 
 from agent.processing.observations import RhythmObservation
@@ -83,8 +84,21 @@ def replay_af(store, scope, profile, *, until=None, complete=False, observations
                 report["aggregated_cells"] += visited
             else:
                 report["aggregated_windows"] += visited
-        if pending:
-            ProjectionRepository(store).enqueue(scope, max(pending))
+        projection = ProjectionRepository(store)
+        target = max(pending, default=0)
+        if profile.af_burden is not None:
+            payload = {
+                "profile_key": profile.key, "profile_id": profile.profile_id, "profile_version": profile.version,
+                "policy": asdict(profile.af_burden), "decision_watermark": watermark,
+                "rhythm_change_seq": cutoff, "complete": complete,
+            }
+            seq, _ = projection.append(
+                dict(anchor, processed_at=now()), "af_coverage_update", payload,
+                identity=[profile.key, watermark, cutoff, complete],
+            )
+            target = max(target, seq)
+        if target:
+            projection.enqueue(scope, target)
         repository.advance_profile(scope, profile, watermark, complete)
         count = repository.episode_count(scope, profile.key)
         repository.save_processing_checkpoint(scope, profile.key, latest["id"], cutoff, watermark, complete, count)

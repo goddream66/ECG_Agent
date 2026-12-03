@@ -191,7 +191,7 @@ class ProjectionRepository:
         return self.db.execute(
             """SELECT object_id FROM evidence_objects WHERE patient=? AND stream=? AND window_id=?
                AND change_seq<=? AND event_end<=? AND available_at<=?
-               AND (object_type!='af_episode_version' OR json_extract(body,'$.payload.decision_watermark')<=?)
+               AND (object_type NOT IN ('af_episode_version','af_coverage_update') OR json_extract(body,'$.payload.decision_watermark')<=?)
                AND (object_type!='alert_record_version' OR json_extract(body,'$.payload.event_time')<=?)""",
             (*scope, window_id, through, until, available_by, until, until),
         )
@@ -331,11 +331,36 @@ class ProjectionRepository:
             count += self.acknowledge_outbox(scope, event["outbox_id"])
         return count
 
+    def af_episode_evidence_ids(self, scope, references, *, until, available_by):
+        rows = self.db.execute(
+            """SELECT DISTINCT e.object_id FROM evidence_objects e JOIN json_each(?) AS refs
+                 ON json_extract(e.body,'$.payload.event_id')=json_extract(refs.value,'$.event_id')
+                AND json_extract(e.body,'$.payload.event_version')=json_extract(refs.value,'$.event_version')
+               WHERE e.patient=? AND e.stream=? AND e.object_type='af_episode_version'
+               AND e.event_end<=? AND e.available_at<=? AND json_extract(e.body,'$.payload.decision_watermark')<=?
+               ORDER BY e.object_id""",
+            (encode(references), *scope, until, available_by, until),
+        )
+        return [row["object_id"] for row in rows]
+
+    def af_coverage_updates(self, scope, until, available_by):
+        rows = self.db.execute(
+            """WITH eligible AS (
+                   SELECT body, row_number() OVER(
+                       PARTITION BY json_extract(body,'$.payload.profile_key') ORDER BY change_seq DESC
+                   ) rank
+                   FROM evidence_objects WHERE patient=? AND stream=? AND object_type='af_coverage_update'
+                   AND event_end<=? AND available_at<=? AND json_extract(body,'$.payload.decision_watermark')<=?
+               ) SELECT body FROM eligible WHERE rank=1 ORDER BY json_extract(body,'$.payload.profile_key')""",
+            (*scope, until, available_by, until),
+        )
+        return [json.loads(row["body"]) for row in rows]
+
     def evidence_watermark(self, scope, end, available_by):
         return self.db.execute(
             """SELECT max(available_at) AS watermark FROM evidence_objects WHERE patient=? AND stream=?
                AND event_end<=? AND available_at<=?
-               AND (object_type!='af_episode_version' OR json_extract(body,'$.payload.decision_watermark')<=?)
+               AND (object_type NOT IN ('af_episode_version','af_coverage_update') OR json_extract(body,'$.payload.decision_watermark')<=?)
                AND (object_type!='alert_record_version' OR json_extract(body,'$.payload.event_time')<=?)""",
             (*scope, end, available_by, end, end),
         ).fetchone()["watermark"]

@@ -5,6 +5,7 @@ from math import isfinite
 
 from agent.processing.observations import RhythmObservation
 from agent.schema import stable_id
+from agent.state.schema import AFBurdenProfile
 from .temporal_cells import CELL_SECONDS, TemporalCellProfile
 
 
@@ -29,12 +30,19 @@ class AFProfile:
     allow_reopen: bool = True
     allowed_producers: tuple[tuple[str, str], ...] = ()
     temporal_cells: TemporalCellProfile | None = None
+    af_burden: AFBurdenProfile | None = None
 
     def __post_init__(self):
         if isinstance(self.temporal_cells, dict):
             object.__setattr__(self, "temporal_cells", TemporalCellProfile(**self.temporal_cells))
         if self.temporal_cells is not None and not isinstance(self.temporal_cells, TemporalCellProfile):
             raise ValueError("temporal_cells must be a fusion profile")
+        if isinstance(self.af_burden, dict):
+            object.__setattr__(self, "af_burden", AFBurdenProfile(**self.af_burden))
+        if self.af_burden is not None and (
+            not isinstance(self.af_burden, AFBurdenProfile) or self.temporal_cells is None
+        ):
+            raise ValueError("AF burden requires a burden policy and Temporal Cells")
         if self.temporal_cells and self.temporal_cells.fusion == "calibrated_probability" and (
             self.mode != "score" or self.score_semantics != "af_probability"
         ):
@@ -83,6 +91,8 @@ class AFProfile:
             settings.pop("allowed_producers")
         if self.temporal_cells is None:
             settings.pop("temporal_cells")
+        if self.af_burden is None:
+            settings.pop("af_burden")
         return stable_id(settings)
 
 

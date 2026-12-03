@@ -39,3 +39,13 @@ def test_burden_and_coverage_use_fixed_mask_and_keep_observable_censored_support
     assert result["duration_sensitivity"] == 0.5 and result["duration_ppv"] == 0.6
     assert result["censored_reference_ids"] == ["r1"]
     assert result["excluded_prediction_ids"] == ["partial"]
+
+
+def test_boundary_error_requires_observed_matched_points():
+    reference = dict(episode("ref", 2, 18), boundary_points_seconds={"onset": 2, "termination": 18})
+    prediction = dict(episode("pred", 4, 20), boundary_points_seconds={"onset": 4, "termination": 20})
+    report = score_episodes([prediction], [reference], [[0, 19]], 0.5)
+    assert report["matches"][0]["onset_support_error_seconds"] == 2
+    assert "termination_support_error_seconds" not in report["matches"][0]
+    assert report["boundary_support_errors"]["onset"]["mae"] == 2
+    assert report["boundary_support_errors"]["termination"]["count"] == 0

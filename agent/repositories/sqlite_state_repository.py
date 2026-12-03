@@ -13,6 +13,7 @@ from .rule_repository import DDL as RULE_DDL
 from .migrations import Migration, migrate
 from .migrations.alert_records import SQL as ALERT_RECORD_DDL
 from .migrations.af_aggregation_ranges import SQL as AF_AGGREGATION_DDL
+from .migrations.af_projection import SQL as AF_PROJECTION_DDL
 from .migrations.af_temporal_cells import SQL as AF_CELL_DDL
 from .migrations.af_checkpoints import SQL as AF_CHECKPOINT_DDL
 from .migrations.operational_events import SQL as OPERATIONAL_EVENT_DDL
@@ -94,6 +95,7 @@ class StateStore:
                 Migration(6, "af-aggregation-ranges", (AF_AGGREGATION_DDL,)),
                 Migration(7, "replay-source-releases", (REPLAY_RELEASE_DDL,)),
                 Migration(8, "af-temporal-cells", (AF_CELL_DDL,)),
+                Migration(9, "af-state-evidence-indexes", (AF_PROJECTION_DDL,)),
             ))
         except BaseException:
             self.db.close()

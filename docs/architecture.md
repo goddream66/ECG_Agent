@@ -14,19 +14,19 @@
 
 | 设计 | 本版代码落点 | 待补齐或验收 |
 | --- | --- | --- |
-| [总体长期监测](../md/ECG_Agent_General_Longitudinal_Monitoring_V1.0.md) §16、§27–28 | agent/core、reactive、proactive、tools 分工。查询走共享编排器与证据校验器。 | Planner 当前采用确定性任务到工具的映射。LLM 客户端、交互式计划修订和人工工作流未接入。 |
+| [总体长期监测](../md/ECG_Agent_General_Longitudinal_Monitoring_V1.0.md) §16、§27–28 | agent/core、reactive、proactive、tools 分工。查询走共享编排器与证据校验器。 | Planner 当前采用确定性任务到工具的映射。规则提议已接入确定性 Planner 和工具执行。LLM 客户端、交互式计划修订和人工工作流仍待接入。 |
 | [使用场景与数据集](../md/V1_Use_Case_and_Dataset_Selection.md) §4、§7、§9 | IRIDIA-AF 为主回放路径，WFDB 用于辅助验证，参考标注留在评价层。 | 真实数据的边界审计、患者级划分和 Noise Holter 专项适配。 |
 | [统一数据模型与接入](../md/V1_Data_Schema_and_Adapter_Design.md) §4–9、§12 | data/adapters 和 schema 管理左闭右开的样本区间、文件哈希、来源区段、身份与时间语义。 | 完整 SourceAsset、ProcessingRun 及其他数据集字段契约。 |
 | [窗口和流](../md/V1_Signal_Window_and_Streaming_Design.md) §4–9 | streaming/window_processor 和 replay_engine 使用 10 秒窗、5 秒步长。已验证文件偏移可用哈希绑定的审计清单提交。 | 默认 24 小时分段坐标上的短文件边界仍需真实数据审计。 |
 | [ECG 处理](../md/V1_ECG_Processing_Pipeline_Design.md) §6、§24–27、§39 | processing 分开原始质量、原生测量和上游节律契约。原生 R 峰不足时仍可消费质量合格的独立节律结果。 | 可选 ECGFounder 路径已接入提交窗口和右侧保护区。真实训练权重和 IRIDIA-AF 模型性能仍需验证。 |
 | [端到端实验补充](../md/V1_IRIDIA_AF_End_to_End_Experiment_Addendum.md) §9–23 | 重叠切窗、节律证据右侧样本水位、5 秒 Temporal Cell、独立 Mask 的一对一 IoU 评价。 | 还需冻结 Mask、患者划分、模型阈值、边界误差和延迟口径。 |
-| [患者状态](../md/V1_Patient_State_Schema_Design.md) §7–9、§24–32 | state/state_builder 分开最新信号与最近有效生理状态，输出覆盖、基线、趋势和事件引用。 | 当前以监测上下文为范围。临床 AF burden 保持未计算，患者跨上下文投影待补。 |
+| [患者状态](../md/V1_Patient_State_Schema_Design.md) §7–9、§24–32 | state/state_builder 分开最新信号与最近有效生理状态，输出覆盖、基线、趋势和事件引用。 | 监测上下文可按显式 AF Profile 投影研究用 AF 支持负担、覆盖率和告警摘要。患者级查询显式选定多个已记录的监测上下文，保留各自时基和状态版本。 |
 | [健康状态跟踪](../md/V1_Health_State_Tracker_Design.md) §16、§36–44 | trackers/health_state_tracker 只通过 Repository 投影。重叠 HR 按时长加权、RR 按 R 峰对去重。迟到更正生成新趋势版本。 | 真实数据上的基线和滚动口径仍需标定。 |
 | [状态 Repository](../md/V1_State_Repository_Design.md) §13–25 | repositories 集中 SQL。证据、快照、事件版本、两类检查点和 Outbox 保留事务边界，支持记录和重建两种 As-of。 | 用真实长程回放补全迁移、故障恢复和性能验收。 |
 | [事件检测](../md/V1_Event_Detection_Design.md) §7–13、§17–21 | proactive/event_detector 按窗口评估，区分候选、阴性、歧义、无法评价和失败。HR/RR 不能独立触发 AF。 | 仍需验证真实节律模型与质量分层覆盖率。 |
 | [事件聚合](../md/V1_Event_Aggregator_Design.md) §13–21、§37–52 | proactive/event_aggregator 管理候选关联、缺口、支持区间、稳定 ID、Merge/Split。 | 默认保守不跨未知缺口。高级桥接及阴性分隔阈值待验证。 |
 | [事件生命周期](../md/V1_Event_Lifecycle_Design.md) §7–9、§24、§58–65 | proactive/event_lifecycle 按证据判断状态，Repository 原子提交版本、转换记录和生命周期 Outbox。 | 尚无逐窗异步消费与完整乱序处理。批量 AF 回放的完成时间不能作为实时检测延迟。 |
-| [规则引擎](../md/V1_Rule_Engine_Design.md) §5、§8–14、§16–19 | proactive/rule_engine 和 rules 实现版本化默认生命周期规则、受限 AST、三值逻辑、证据绑定、触发去重及待处理提议取消。 | 复发、重复低质量和趋势规则默认关闭。定时触发、复杂时间操作符、Planner 提议消费和 AlertRequest 工作流未接入。 |
+| [规则引擎](../md/V1_Rule_Engine_Design.md) §5、§8–14、§16–19 | proactive/rule_engine 和 rules 实现版本化默认生命周期规则、受限 AST、三值逻辑、证据绑定、触发去重及待处理提议取消。 | 支持内部 AlertRequest 和审阅提议执行。复发、重复低质量和趋势规则默认关闭。定时触发与复杂时间操作符待补。 |
 
 ## 关键契约与入口
 
@@ -74,7 +74,9 @@
 - 在 10 秒窗、5 秒步长下，每个合格窗口只给完整覆盖的两个 5 秒 Cell 提供证据。平票记为不确定。迟到证据只改写所影响的 Cell 版本，Episode 聚合从已记录分界局部重算。已有窗口模式的 Profile 保持可重放。
 - 启用 Cell 时，原 `activation_windows` 和 `termination_windows` 参数以确认 Cell 数解释，秒数参数继续约束时长。默认任何间隔都不桥接。`max_bridge_known_negative_seconds` 可明确放开已知阴性桥接。桥接时长从阳性支持中扣除。不确定、不可观察和跨段间隔始终切断。
 - `af-cells` 按患者、监测流、Profile ID/版本、事件水位和可用时间查询具体决策。Episode 记录阳性 Cell 版本与对应窗口，终止和桥接记录也保留来源。边界语义为 `temporal_cell_support`。
-\n- 离线入口 python -m agent.evaluation.patient_split 根据官方元数据和 ECG 标注生成版本化 split_manifest.csv。比例和种子由实验明确传入。按患者分组，按事件数顺序平衡分配，并记录患者数、多记录患者数、事件数和输入哈希。运行时接入和回放不读取该清单。\n
+
+- 离线入口 python -m agent.evaluation.patient_split 根据官方元数据和 ECG 标注生成版本化 split_manifest.csv。比例和种子由实验明确传入。按患者分组，按事件数顺序平衡分配，并记录患者数、多记录患者数、事件数和输入哈希。运行时接入和回放不读取该清单。
+
 
 ## ECGFounder AF 下游训练
 
@@ -89,3 +91,18 @@
 - `python -m agent.evaluation.capture_af` 批量提取冻结模型分数，并通过完整性回执锁定捕获文件。评价掩码由源 Lead I 的可读有限样本、文件分界和校准区决定。模型拒绝和保护区不可用另外计入覆盖率。可设统一的 `--since-seconds` 和 `--visible-seconds` 做同一记录相对时间范围的工程验收，省略则处理完整记录。
 - `python -m agent.evaluation.af_benchmark freeze` 只读验证组捕获，比较预先给定的 Temporal Cell 配置，并按事件 F1、每小时误报顺序选择。冻结文件包含模型、患者划分、捕获策略、IoU 规则和选定配置的哈希。
 - 测试捕获要求已冻结的配置。`af_benchmark test` 核对测试采集与该冻结文件绑定且患者未重叠。评分按记录独立做一对一配对，之后按患者汇总并做 Bootstrap。对独立计时验收前，批量捕获不提供实时延迟。
+- 匹配事件仅在边界点同时可观察时报告支持边界误差。AF Cell 的首末支持位置用于计算粗粒度误差，终止点只在检测到有效结束证据时提供。报告同时保留多重重叠计数、删失数量和拒判时长。
+
+- Hong 已用实验提交 eed80f6 完成真实数据固定区间验收。使用验证标注定位一个工程区间之后，两组均按相同的记录相对时间 [7450, 8500) 秒采集。先在 28 条验证记录上冻结参数，再采集 23 条测试记录。
+- 在 6 个预设配置中，冻结的工程配置为 logit 阈值 3.38877010345459、阳性和结束确认均 3 个 Cell，已知阴性桥接 0 秒，配对 IoU 为 0.5。冻结哈希为 f788bf4a98427a46dacd5d7bdc86382b02911c44a6b31f99a544f181bdec1ff1。
+- 测试区间共 24,150 秒，系统覆盖率 99.05%。有 5 个删失参考事件，严格事件配对没有完整参考，事件灵敏度不可估计。报告记 25 个未匹配预测，约 3.73 个每小时。结果目录为 /data/1shared/gaojiajun/ECG_Agent/experiments/v1-af-benchmark-eed80f6-OCqbpz。这是固定区间的工程验收，正式评价应覆盖含完整事件的更广记录范围。
+
+
+## 纵向 AF 支持负担
+
+- 在启用 Temporal Cell 的 AF Profile 中添加 `af_burden`，并声明 `period_seconds`。`included_statuses` 默认只纳入已确认关闭的 Episode。可明确纳入已确认的活动、中断或删失 Episode，`minimum_coverage_ratio` 支持达到指定覆盖率后才出值。
+- `denominator_definition` 默认使用 `configured_eligible_duration`，按可明确判断节律的 Cell 并集计算。也可选 `elapsed_monitoring_duration` 或 `valid_monitoring_duration`。已知有效波形内存在未分类节律时，后一口径保留分母并返回空值。历时口径有缺失证据时显式标注下界。
+- 分子取符合状态规则的已提交 Episode 与阳性 Cell 的交集，在目标时段内去重。未知区间、未确认的阳性时长和精确事件版本随结果返回。多套 AF Profile 在 `long_term_state.af_burden_metrics` 分别列出。
+- AF 回放提交覆盖水位后即触发投影，即使没有阳性事件。Snapshot 固定覆盖证据、Episode 版本及其可用时间。告警摘要也从已提交 AlertRecord 版本生成，包含活动告警数量、当前处理状态和来源事件。
+
+- 查询患者范围使用 python -m agent.cli patient-summary --patient ID --context A --context B。返回所选上下文实际提交的状态和版本，可指定事件截点及可用时间。不同上下文的 AF 负担和事件时间轴各自保留。
