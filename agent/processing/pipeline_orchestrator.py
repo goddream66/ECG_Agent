@@ -4,16 +4,16 @@ import numpy as np
 
 from agent.schema import SignalWindow
 from .measurements import r_peaks
-from .quality import qualify
+from .quality import assess_raw_window
 
 ANALYZER_VERSION = "qrs-bandpass-1"
 
 
 def analyze(window: SignalWindow) -> dict:
-    signal = window.samples
     fs = window.fs
-    signal, reason = qualify(signal, window.unit)
-    empty = {"quality": "unusable", "heart_rate_bpm": None, "median_rr_ms": None, "peak_count": None}
+    signal, reason, raw_assessment = assess_raw_window(window)
+    empty = {"quality": "unusable", "heart_rate_bpm": None, "median_rr_ms": None, "peak_count": None,
+             "raw_quality_assessment": raw_assessment}
     if reason is not None:
         return {**empty, "reason": reason, "raw_quality_status": "unusable"}
     peaks = r_peaks(signal, fs)
@@ -23,6 +23,7 @@ def analyze(window: SignalWindow) -> dict:
     median_rr_ms = round(float(np.median(rr_ms)), 3)
     return {
         "quality": "usable", "raw_quality_status": "usable", "reason": None, "peak_count": len(peaks),
+        "raw_quality_assessment": raw_assessment,
         "heart_rate_bpm": round(60000 / median_rr_ms, 3), "median_rr_ms": median_rr_ms,
         "stream_rpeak_sample_indices": (peaks + window.sample_start).tolist(),
         "rr_intervals_ms": np.round(rr_ms, 3).tolist(),

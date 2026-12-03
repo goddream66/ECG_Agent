@@ -5,12 +5,13 @@ from collections import Counter, defaultdict
 from pathlib import Path
 import re
 
+import numpy as np
 import wfdb
 
 from agent.data.adapters.wfdb import read_header, wfdb_manifest
 from agent.data.assets import sha256
 from agent.processing.pipeline_orchestrator import ANALYZER_VERSION, analyze
-from agent.processing.quality import UNIT_TO_MV
+from agent.processing.quality import RAW_DIAGNOSTICS_VERSION, UNIT_TO_MV
 from agent.schema import SignalWindow, encode
 from .cohort_metrics import ratio
 
@@ -60,14 +61,14 @@ def record_paths(data, records, checksums=None):
     return [paths[identity] for identity in identities if identity in paths], sorted(missing)
 
 
-def score_strip(path, window_seconds, stride_seconds, lead):
+def score_strip(path, window_seconds, stride_seconds, lead, diagnostics):
     header = read_header(path)
     reference, noise_type = reference_label(header.comments)
     fs = float(header.fs)
     channels = [i for i, name in enumerate(header.sig_name) if lead is None or name == lead]
     supported = [i for i in channels if header.units[i].lower() in UNIT_TO_MV]
     result = {
-        "segment": path.name, "patient": SEGMENT_ID.fullmatch(path.name)[1], "reference_quality": reference,
+        "segment": path.name, "segment_id_prefix": SEGMENT_ID.fullmatch(path.name)[1], "reference_quality": reference,
         "noise_type": noise_type, "samples": header.sig_len, "sampling_rate_hz": fs,
         "published_leads": header.sig_name, "lead_metrics": [],
     }
@@ -87,10 +88,12 @@ def score_strip(path, window_seconds, stride_seconds, lead):
         counts = Counter()
         for start in range(0, header.sig_len - width + 1, stride):
             window = SignalWindow(
-                result["patient"], f"{path.name}:{lead_name}", path.name, ORIGIN, "replay",
+                result["segment_id_prefix"], f"{path.name}:{lead_name}", path.name, ORIGIN, "replay",
                 start, fs, lead_name, unit, str(path), waveform.p_signal[start:start + width, column],
             )
             measurement = analyze(window)
+            for name, value in measurement["raw_quality_assessment"]["metrics"].items():
+                diagnostics[reference][name].append(value)
             counts["windows"] += 1
             if measurement["raw_quality_status"] == "usable":
                 counts["raw_accepted"] += 1
@@ -112,7 +115,7 @@ def summarize(strips):
         if "exclusion" in row:
             excluded[label][row["exclusion"]] += 1
             continue
-        coverage[label].add(row["patient"])
+        coverage[label].add(row["segment_id_prefix"])
         classes[label]["segments"] += 1
         for channel in row["lead_metrics"]:
             classes[label].update(channel["counts"])
@@ -120,7 +123,7 @@ def summarize(strips):
     by_class = {}
     for label in CLASSES:
         counts = classes[label]
-        row = {"evaluated_segments": counts["segments"], "patients": len(coverage[label]),
+        row = {"evaluated_segments": counts["segments"], "distinct_segment_id_prefixes": len(coverage[label]),
                "lead_windows": counts["windows"], "raw_accepted_windows": counts["raw_accepted"],
                "measurement_accepted_windows": counts["measurement_accepted"], "excluded_segments": dict(excluded[label]),
                "measurement_abstention_reasons": {k[7:]: v for k, v in counts.items() if k.startswith("reason:")}}
@@ -154,7 +157,8 @@ def main(argv=None):
         paths, unavailable = record_paths(args.data, args.records, args.published_checksums)
         if not paths:
             raise ValueError("no published Noise Holter segments are available")
-        strips = [score_strip(path, args.window_seconds, 5, args.lead) for path in paths]
+        diagnostics = defaultdict(lambda: defaultdict(list))
+        strips = [score_strip(path, args.window_seconds, 5, args.lead, diagnostics) for path in paths]
         if sha256(args.records) != records_hash or (
             args.published_checksums and sha256(args.published_checksums) != checksums_hash
         ):
@@ -167,6 +171,13 @@ def main(argv=None):
             "window_seconds": args.window_seconds, "stride_seconds": 5, "lead_filter": args.lead,
             "reference_scope": "published_expert_strip_quality_per_published_lead",
             "evaluation_unit": "lead_window", "prediction_semantics": "raw_gate_and_native_measurement_eligibility",
+            "raw_diagnostics_version": RAW_DIAGNOSTICS_VERSION,
+            "raw_diagnostics_by_reference_class": {
+                label: {name: {"count": len(values), "median": float(np.median(values)),
+                               "p95": float(np.percentile(values, 95))}
+                        for name, values in metrics.items()}
+                for label, metrics in diagnostics.items()
+            },
             **summarize(strips), "segments": strips,
         }
         with args.output.open("x", encoding="utf-8", newline="\n") as file:

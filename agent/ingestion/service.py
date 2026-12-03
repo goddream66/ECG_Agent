@@ -72,6 +72,10 @@ class WindowIngestionService:
             contiguous_start = start if boundary else previous["contiguous_start"]
             measurement = analyzer(window)
             processed = now()
+            if "raw_quality_assessment" in measurement:
+                measurement = measurement | {
+                    "raw_quality_assessment": measurement["raw_quality_assessment"] | {"created_at": processed},
+                }
             hr = measurement["heart_rate_bpm"]
             active_kind = condition(profile, hr)
             include_baseline = hr is not None and active_kind is None

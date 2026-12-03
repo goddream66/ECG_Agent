@@ -8,9 +8,9 @@ from time import perf_counter_ns
 from agent.data.adapters import iridia_af as iridia
 from agent.data.iridia_preprocessed import input_contract, open_preprocessed
 from agent.processing.ecgfounder_model import ECGFounderModelManifest, ECGFounderRunner
-from agent.processing.ecgfounder_preprocessing import prepare_input
+from agent.processing.ecgfounder_preprocessing import MODEL_HZ, MODEL_SAMPLES, prepare_input
 from agent.processing.observations import RhythmObservation
-from agent.processing.quality import qualify
+from agent.processing.quality import assess_model_input, qualify
 from agent.repositories.af_repository import import_observation
 from agent.schema import shift, stable_id
 
@@ -115,16 +115,13 @@ def score_window(record, datasets, runner, window, fields, provenance, start, st
         )
     try:
         inputs = prepare_input(calibrated, runner.manifest.preprocessing)
-        score = runner.infer(inputs)
     except (ValueError, RuntimeError, FloatingPointError) as exc:
         return RhythmObservation(
             **fields, quality="unknown", status="failed", required_input_end_sample=stop,
             provenance=provenance | {"reason": "model_processing_failed", "error_type": type(exc).__name__},
         )
-    return RhythmObservation(
-        **fields, quality="usable", score=score, score_semantics=runner.manifest.score_semantics,
-        required_input_end_sample=stop, provenance=provenance,
-    )
+    return score_model_input(inputs, runner, fields, provenance, stop)
+
 
 
 def score_prepared_window(prepared, runner, fields, provenance, start, visible, since):
@@ -136,8 +133,22 @@ def score_prepared_window(prepared, runner, fields, provenance, start, visible, 
             **fields, quality="unusable", label="analysis_unavailable", required_input_end_sample=stop,
             provenance=provenance | {"reason": reason},
         )
+    return score_model_input(inputs.reshape(1, *inputs.shape), runner, fields, provenance, stop)
+
+
+def score_model_input(inputs, runner, fields, provenance, stop):
+    assessment = assess_model_input(
+        inputs, window_id=fields["window_id"], producer=fields["producer"], lead="I", fs=MODEL_HZ,
+        expected_shape=(1, 1, MODEL_SAMPLES), source_interval=provenance["window_sample_interval"],
+    )
+    provenance = provenance | {"processed_quality_assessment": assessment}
+    if not assessment["analysis_allowed"]:
+        return RhythmObservation(
+            **fields, quality="unusable", label="analysis_unavailable", required_input_end_sample=stop,
+            provenance=provenance | {"reason": assessment["issues"][0]},
+        )
     try:
-        score = runner.infer(inputs.reshape(1, *inputs.shape))
+        score = runner.infer(inputs)
     except (ValueError, RuntimeError, FloatingPointError) as exc:
         return RhythmObservation(
             **fields, quality="unknown", status="failed", required_input_end_sample=stop,

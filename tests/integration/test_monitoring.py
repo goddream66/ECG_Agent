@@ -261,6 +261,10 @@ def test_noise_holter_scores_each_published_lead_and_keeps_short_strips_in_inven
     classes = result["by_reference_class"]
     assert result["listed_segments"] == 3
     assert classes["Clean"]["lead_windows"] == 6 and classes["Clean"]["raw_rejection_rate"] == 0.5
+    clean = result["raw_diagnostics_by_reference_class"]["Clean"]
+    assert clean["finite_sample_fraction"] == {"count": 6, "median": 1, "p95": 1}
+    assert clean["high_frequency_power_fraction"]["count"] == 3
+
     assert classes["N1"]["excluded_segments"] == {"shorter_than_window": 1}
     assert classes["N2"]["measurement_rejection_rate"] == 1
     report5 = tmp_path / "noise-5.json"

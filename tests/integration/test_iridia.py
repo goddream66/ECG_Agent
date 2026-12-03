@@ -222,6 +222,14 @@ def test_model_replay_waits_for_raw_guard_and_preserves_native_path(tmp_path, mo
         assert observations[-1]["score"] == 4
         assert observations[-1]["required_input_end_sample"] == 9100
         assert len(observations[-1]["provenance"]["source_spans"]) == 2
+        raw = json.loads(store.window(observations[-1]["window_id"])["body"])["measurement"]["raw_quality_assessment"]
+        processed = observations[-1]["provenance"]["processed_quality_assessment"]
+        assert raw["assessment_stage"] == "raw_signal" and raw["sampling_rate_hz"] == 200
+        assert processed["assessment_stage"] == "model_input" and processed["sampling_rate_hz"] == 500
+        assert raw["usable_intervals"] == processed["usable_intervals"] == [{"sample_start": 7000, "sample_end": 9000}]
+        assert processed["metrics"]["shape"] == [1, 1, 5000]
+        assert processed["metrics"]["normalized_std"] == pytest.approx(1)
+
         profile = AFProfile("model-fixture", "1", 1, 10, 1, 10, 0, mode="score",
                             score_threshold=0, score_semantics="af_logit",
                             producer="fixture-ecgfounder", producer_version="v1")

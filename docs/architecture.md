@@ -79,7 +79,11 @@
 
 - Hong 使用 1c26405 评价 AFDB 05091 和 07859 的完整 ECG1 波形。以人工修正的 .qrsc 为逐搏参考，容差为 100 ms。05091 的 R 峰灵敏度为 99.35%、精确率为 93.87%、相邻 RR MAE 为 2.56 ms、窗口心率 MAE 为 1.56 bpm。07859 的对应指标为 99.46%、99.73%、1.68 ms 和 0.47 bpm。这是两条记录的辅助验证，不能替代 IRIDIA-AF 或独立信号质量评价。两份可追溯报告位于 /data/1shared/gaojiajun/ECG_Agent/experiments/v1-native-measurements-1c26405-x7Glof/。
 
-- `python -m agent.evaluation.noise_holter` 按官方 RECORDS 清单和 WFDB 头文件的专家条带标签，比较 Clean、N1、N2 各组的原始质量门控和原生测量拒判率。双导联各自输入同一单导联处理路径，保留原有导联名称和参与者 ID。10 秒是主窗口，5 秒作为独立短条带评价。处理结果为可用或拒判，评价按专家三档分层。提供官方校验清单时，清单外且本地缺失的条带单独列出；已发布但未下载的文件会阻止评价。数据来源为 [Noise Holter 1.0.0](https://physionet.org/content/noise-holter-database/1.0.0/)。
+- `python -m agent.evaluation.noise_holter` 按官方 RECORDS 清单和 WFDB 头文件的专家条带标签，比较 Clean、N1、N2 各组的原始质量门控和原生测量拒判率。双导联各自输入同一单导联处理路径，保留原有导联名称和条带编号前缀。编号前缀未验证与受试者一一对应。10 秒是主窗口，5 秒作为独立短条带评价。处理结果为可用或拒判，评价按专家三档分层。提供官方校验清单时，清单外且本地缺失的条带单独列出；已发布但未下载的文件会阻止评价。数据来源为 [Noise Holter 1.0.0](https://physionet.org/content/noise-holter-database/1.0.0/)。
+
+- Hong 核对官方包的 24,524 个文件哈希。RECORDS 有 6,255 条，波形和校验清单均缺 125 条。对其余条带按 10 秒窗得到 32,971 个导联窗口，N2 中原始质量门控拒绝 4/6,266（0.064%），原生测量拒绝 328/6,266（5.23%）。5 秒检查的 N2 原生测量拒绝率为 25.45%，5 秒与 10 秒纳入的条带范围不同。当前门控对明显的波形异常有保护，N2 噪声识别能力仍需改进。报告位于 /data/1shared/gaojiajun/ECG_Agent/experiments/v1-noise-holter-5960776-zhot0Y/。其中旧 JSON 的 patients 字段统计的是条带编号前缀。
+
+- 原生测量保留独立的原始质量评估和拒判原因。频谱诊断包含低频基线漂移、高频成分及采样率允许时的 50/60 Hz 功率比例，极值平台作为削顶线索。定义版本在证据中保留，综合质量分数未标定。逐窗 ECGFounder 回放另存张量质量证据，核对形状、类型和有限值。原始质量和模型输入质量分别保存。Noise Holter 报告按标注等级提供诊断特征的中位数和 P95。
 
 ## AF Temporal Cell
 
