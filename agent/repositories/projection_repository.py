@@ -80,10 +80,14 @@ class ProjectionRepository:
     def __init__(self, store):
         self.db = store.db
 
+    @staticmethod
+    def evidence_id(kind, window_id, analyzer_version, identity=None):
+        return stable_id(kind, window_id, identity, analyzer_version, "1")
+
     def append(self, window, kind, payload, *, identity=None):
         scope = window["patient_id"], window["stream_id"]
         window_id = window["window_id"]
-        object_id = stable_id(kind, window_id, identity, window["analyzer_version"], "1")
+        object_id = self.evidence_id(kind, window_id, window["analyzer_version"], identity)
         digest = payload_hash(payload)
         existing = self.db.execute(
             "SELECT payload_hash, change_seq FROM evidence_objects WHERE object_id=?", (object_id,),

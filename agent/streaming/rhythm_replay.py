@@ -2,6 +2,7 @@
 
 from bisect import bisect_right
 from contextlib import nullcontext
+from dataclasses import replace
 import json
 from time import perf_counter_ns
 
@@ -10,9 +11,10 @@ from agent.data.iridia_preprocessed import input_contract, open_preprocessed
 from agent.processing.ecgfounder_model import ECGFounderModelManifest, ECGFounderRunner
 from agent.processing.ecgfounder_preprocessing import MODEL_HZ, MODEL_SAMPLES, prepare_input
 from agent.processing.observations import RhythmObservation
-from agent.processing.quality import assess_model_input, qualify
+from agent.processing.quality import INPUT_DIAGNOSTICS_VERSION, assess_model_input, qualify
+from agent.processing.run_trace import processing_run
 from agent.repositories.af_repository import import_observation
-from agent.schema import shift, stable_id
+from agent.schema import now, shift, stable_id
 
 
 def replay_iridia_rhythm(store, record, scope, args, visible_until):
@@ -73,8 +75,11 @@ def advance_iridia_rhythm(store, record, scope, args, visible_until, runner, dat
                 "source_manifest_sha256": checksum,
                 **({"preprocessed_input_sha256": input_identity[0]} if input_identity else {}),
             }
+            started_at = now()
             started = perf_counter_ns() if on_commit else None
             if span_allowed and prepared is not None:
+                provenance = provenance | {"source_spans": record.spans(start_guard, end_guard),
+                                           "required_input_end_sample": end_guard}
                 observation = score_prepared_window(prepared, runner, fields, provenance, first, visible_until, start_sample)
             elif span_allowed:
                 observation = score_window(record, datasets, runner, window, fields, provenance, start_guard, end_guard)
@@ -84,6 +89,7 @@ def advance_iridia_rhythm(store, record, scope, args, visible_until, runner, dat
                     provenance=provenance | {"reason": "guard_crosses_segment_or_calibration_boundary"},
                 )
             completed = perf_counter_ns() if on_commit else None
+            observation = with_run_trace(observation, window, started_at, now())
             cursor = first + iridia.STRIDE_SAMPLES
             with store.transaction(write=True):
                 if store.checkpoint(scope, source) >= cursor:
@@ -99,6 +105,31 @@ def advance_iridia_rhythm(store, record, scope, args, visible_until, runner, dat
                     report["unavailable"] += 1
             if committed and on_commit:
                 on_commit(observation, end, started, completed, perf_counter_ns())
+
+
+def with_run_trace(observation, window, started_at, completed_at):
+    provenance = observation.provenance
+    assessment = provenance.get("processed_quality_assessment")
+    if assessment:
+        assessment = assessment | {"created_at": completed_at}
+        provenance = provenance | {"processed_quality_assessment": assessment}
+    raw = window["measurement"].get("raw_quality_assessment")
+    status = "success" if observation.score is not None else ("failed" if observation.status == "failed" else "rejected")
+    source_spans = provenance.get("source_spans", window["source_spans"])
+    run = processing_run(
+        observation.window_id, lead=window["lead"], tool_name=observation.producer,
+        tool_version=observation.producer_version, config_version=INPUT_DIAGNOSTICS_VERSION,
+        started_at=started_at, completed_at=completed_at, status=status,
+        inputs={"record_id": window["record_id"], "stream_id": window["stream_id"],
+                "source_sample_interval": provenance["window_sample_interval"],
+                "requested_input_interval": provenance["requested_sample_interval"],
+                "sampling_rate_hz": window["sampling_rate_hz"], "source_unit": window["unit"],
+                "source_asset_ids": list(dict.fromkeys(span["source_asset_id"] for span in source_spans)),
+                "source_manifest_sha256": provenance["source_manifest_sha256"]},
+        quality_assessments=[value["quality_assessment_id"] for value in (raw, assessment) if value],
+        output_observations=[observation.observation_id], error_code=provenance.get("reason"),
+    )
+    return replace(observation, provenance=provenance | {"processing_run": run})
 
 
 def score_window(record, datasets, runner, window, fields, provenance, start, stop):

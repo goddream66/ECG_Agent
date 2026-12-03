@@ -58,6 +58,16 @@ def test_cross_file_replay_watermark_resume_and_coverage(tmp_path, monkeypatch, 
         assert cross["required_input_end_sample"] == 9000
         assert [(s["source_file_sample_start"], s["source_file_sample_end"])
                 for s in cross["source_spans"]] == [(7000, 8000), (0, 1000)]
+        from agent.repositories.source_asset_repository import SourceAssetRepository
+
+        assets = SourceAssetRepository(store).for_record(scope, RECORD)
+        assert len(assets) == 2
+        assert set(cross["source_asset_ids"]) == {asset["source_asset_id"] for asset in assets}
+        assert set(cross["processing_run"]["provenance"]["source_asset_ids"]) == set(cross["source_asset_ids"])
+        observed, = cross["processing_run"]["output_observation_ids"]
+        assert store.db.execute("SELECT 1 FROM evidence_objects WHERE object_id=?", (observed,)).fetchone()
+        assert cross["processing_run"]["status"] == "success"
+
         assert cross["measurement"]["heart_rate_bpm"] == 60
         first_row = store.latest(scope, shift(START, 40))
         assert first_row["start"] == shift(START, 30)
@@ -229,6 +239,12 @@ def test_model_replay_waits_for_raw_guard_and_preserves_native_path(tmp_path, mo
         assert raw["usable_intervals"] == processed["usable_intervals"] == [{"sample_start": 7000, "sample_end": 9000}]
         assert processed["metrics"]["shape"] == [1, 1, 5000]
         assert processed["metrics"]["normalized_std"] == pytest.approx(1)
+        trace = observations[-1]["provenance"]["processing_run"]
+        assert trace["status"] == "success" and trace["output_observation_ids"] == [observations[-1]["observation_id"]]
+        assert trace["quality_assessment_ids"] == [raw["quality_assessment_id"], processed["quality_assessment_id"]]
+        assert trace["provenance"]["requested_input_interval"] == [6900, 9100]
+        assert trace["started_at"] <= trace["completed_at"] == processed["created_at"]
+
 
         profile = AFProfile("model-fixture", "1", 1, 10, 1, 10, 0, mode="score",
                             score_threshold=0, score_semantics="af_logit",

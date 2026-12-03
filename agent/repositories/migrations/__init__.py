@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 import sqlite3
 
-CURRENT_VERSION = 12
+CURRENT_VERSION = 13
 
 
 class MigrationError(RuntimeError):

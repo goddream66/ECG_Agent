@@ -107,8 +107,33 @@ def test_cli_replays_wfdb_and_resumes_at_committed_sample(tmp_path, capsys):
     latest = json.loads(capsys.readouterr().out)["result"]
     assert latest["sample_end"] == 3 * WIDTH
     assert latest["measurement"]["heart_rate_bpm"] == pytest.approx(60, abs=0.5)
+    assert main([*prefix, "source-assets", *scope, "--record", "sample"]) == 0
+    assets = json.loads(capsys.readouterr().out)
+    assert {asset["file_format"] for asset in assets} == {"wfdb_header", "wfdb_signal"}
+    assert all(asset["file_size_bytes"] > 0 and asset["created_at"] and asset["storage_uri"].startswith("file:///")
+               for asset in assets)
+    assert main([*prefix, "source-assets", "--patient", "other", "--stream", "lead1", "--record", "sample"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
     with StateStore(database) as store:
-        assert store.manifest_checksum(("p", "lead1"), "sample")
+        manifest = store.manifest_checksum(("p", "lead1"), "sample")
+        assert manifest
+        window = json.loads(store.latest(("p", "lead1"))["body"])
+        assert set(window["processing_run"]["provenance"]["source_asset_ids"]) == {
+            asset["source_asset_id"] for asset in assets
+        }
+        with store.transaction(write=True):
+            store.db.execute("DROP TABLE replay_source_assets")
+            store.db.execute("DROP TABLE source_assets")
+            store.db.execute("DELETE FROM schema_migrations WHERE version=13")
+            store.db.execute("UPDATE state_repository_schema SET version=12")
+            store.db.execute("PRAGMA user_version=12")
+    assert main(replay) == 0
+    assert json.loads(capsys.readouterr().out)["committed_windows"] == 0
+    assert main([*prefix, "source-assets", *scope, "--record", "sample"]) == 0
+    rebound = json.loads(capsys.readouterr().out)
+    assert {row["source_asset_id"] for row in rebound} == {row["source_asset_id"] for row in assets}
+    with StateStore(database) as store:
+        assert store.manifest_checksum(("p", "lead1"), "sample") == manifest
         # Simulate a checkpoint created before source hashes were recorded.
         with store.transaction(write=True):
             store.db.execute("DELETE FROM replay_manifests")

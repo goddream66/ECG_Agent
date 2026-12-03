@@ -10,7 +10,7 @@ import re
 import h5py
 import numpy as np
 
-from agent.data.assets import sha256
+from agent.data.assets import SourceAsset, sha256, source_asset_id
 from agent.data.source_span import SourceSpan
 from agent.schema import stable_id
 
@@ -51,6 +51,7 @@ class Part:
     dtype: str
     sha256: str
     audited_start: int | None = None
+    file_size_bytes: int | None = None
 
     @property
     def start(self):
@@ -77,9 +78,16 @@ class Manifest:
     @property
     def checksum(self):
         parts = [{key: value for key, value in asdict(part).items()
-                  if key != "audited_start" or value is not None} for part in self.parts]
+                  if key != "file_size_bytes" and (key != "audited_start" or value is not None)} for part in self.parts]
         inputs = (NAMESPACE, VERSION, self.source_patient_id, self.record_id, self.source_record_start_time, parts)
         return stable_id(*inputs, self.continuity_audit_ref) if self.continuity_audit_ref else stable_id(*inputs)
+
+    def assets(self):
+        return tuple(SourceAsset.local(
+            self.directory / part.name, dataset_id=NAMESPACE, dataset_version=VERSION, record_id=self.record_id,
+            relative_path=f"{self.record_id}/{part.name}", file_format="hdf5", checksum=part.sha256,
+            size=part.file_size_bytes,
+        ) for part in self.parts)
 
     @property
     def segments(self):
@@ -101,7 +109,7 @@ class Manifest:
             left, right = max(start, part.start), min(end, part.end)
             if left < right:
                 spans.append(SourceSpan(
-                    source_asset_id=stable_id(NAMESPACE, VERSION, self.record_id, part.name, part.sha256),
+                    source_asset_id=source_asset_id(NAMESPACE, VERSION, self.record_id, part.name, part.sha256),
                     source_file_index=part.index, source_file_name=part.name,
                     source_file_sample_start=left - part.start, source_file_sample_end=right - part.start,
                     stream_sample_start=left, stream_sample_end=right, hdf5_key=part.key, source_sha256=part.sha256,
@@ -157,7 +165,7 @@ def manifest(directory, metadata, record_id, *, hdf5_key=None, continuity_audit=
         after = path.stat()
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise ValueError(f"waveform changed during audit: {path.name}")
-        parts.append(Part(int(match[1]), path.name, count, key, dtype, digest))
+        parts.append(Part(int(match[1]), path.name, count, key, dtype, digest, file_size_bytes=after.st_size))
     parts.sort(key=lambda part: part.index)
     if [part.index for part in parts] != list(range(file_count)):
         raise ValueError("waveform file indices do not match IRIDIA-AF metadata")

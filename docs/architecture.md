@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | [总体长期监测](../md/ECG_Agent_General_Longitudinal_Monitoring_V1.0.md) §16、§27–28 | agent/core、reactive、proactive、tools 分工。查询走共享编排器与证据校验器。 | Planner 当前采用确定性任务到工具的映射。规则提议已接入确定性 Planner 和工具执行。LLM 客户端、交互式计划修订和人工工作流仍待接入。 |
 | [使用场景与数据集](../md/V1_Use_Case_and_Dataset_Selection.md) §4、§7、§9 | IRIDIA-AF 为主回放路径，WFDB 用于辅助验证，参考标注留在评价层。 | 已做 IRIDIA-AF 文件边界审计与患者级划分。AFDB 已验收两条记录的原生 R 峰、RR 和 HR。辅助节律验证、NSRDB 阴性对照和 Noise Holter 质量专测仍待完成。 |
-| [统一数据模型与接入](../md/V1_Data_Schema_and_Adapter_Design.md) §4–9、§12 | data/adapters 和 schema 管理左闭右开的样本区间、文件哈希、来源区段、身份与时间语义。 | 完整 SourceAsset、ProcessingRun 及辅助数据集专用字段契约仍待补齐。 |
+| [统一数据模型与接入](../md/V1_Data_Schema_and_Adapter_Design.md) §4–9、§12 | data/adapters 和 schema 管理左闭右开的样本区间、文件哈希、来源区段、身份与时间语义。 | IRIDIA-AF、WFDB 已注册 SourceAsset。原生测量和逐窗 ECGFounder 证据带 Processing Run。实时采集和其他派生资产字段仍待补齐。 |
 | [窗口和流](../md/V1_Signal_Window_and_Streaming_Design.md) §4–9 | streaming/window_processor 和 replay_engine 使用 10 秒窗、5 秒步长。已验证文件偏移可用哈希绑定的审计清单提交。 | 已在真实记录核验跨文件映射和断点恢复。默认短文件边界保留未知间隔；实时波形的乱序重排和分块接入仍待实现。 |
 | [ECG 处理](../md/V1_ECG_Processing_Pipeline_Design.md) §6、§24–27、§39 | processing 分开原始质量、原生测量和上游节律契约。原生 R 峰不足时仍可消费质量合格的独立节律结果。 | 已在 IRIDIA-AF 训练线性 AF 头并做 GPU 回放。完整滤波对照的 Guard 验证、R 峰误差和分级信号质量验证仍待完成。 |
 | [端到端实验补充](../md/V1_IRIDIA_AF_End_to_End_Experiment_Addendum.md) §9–23 | 重叠切窗、节律证据右侧样本水位、5 秒 Temporal Cell、独立 Mask 的一对一 IoU 评价。 | 已对 20 条完整记录冻结协议并执行验证与留出测试。全部记录和真实节奏的检测延迟仍待验收。 |
@@ -37,6 +37,9 @@
 - af-replay 提交事件和状态投影后消费默认规则。rule-replay --patient ID --stream STREAM 可恢复已提交的规则输入。可用 --rule-profile 指定版本化 JSON。
 - 离线评价入口为 python -m agent.evaluation.event_metrics MANIFEST.json --iou-threshold VALUE。单上下文输入包含 predictions、references、benchmark_mask。每个事件包含 id 和秒级 intervals，可显式标记 censored。正式实验只使用验证集冻结的阈值和独立 Mask。
 - 生命周期、规则触发与临床告警的状态独立。旧的断流与低质量提醒作为内部运行记录保留，V1 规则输出内部提议。
+
+- SQLite 版本 13 在文件清单事务里注册不可变源资产。每个监测上下文保存本地位置和登记时间。查询用 `source-assets --patient ID --stream ID --record ID`。已有 IRIDIA/WFDB 数据库续跑时按原内容校验和登记资产，原窗口及检查点保留。
+- 窗口与逐窗节律输出在提交时分别追加已有结果对应的 `processing_run`。其中记录输入样本范围、相关资产、工具和配置版本、处理时间、成功或拒判状态及证据 ID。按批离线采集仍通过实验清单追溯。
 
 ## 审计重构
 
@@ -84,6 +87,8 @@
 - Hong 核对官方包的 24,524 个文件哈希。RECORDS 有 6,255 条，波形和校验清单均缺 125 条。对其余条带按 10 秒窗得到 32,971 个导联窗口，N2 中原始质量门控拒绝 4/6,266（0.064%），原生测量拒绝 328/6,266（5.23%）。5 秒检查的 N2 原生测量拒绝率为 25.45%，5 秒与 10 秒纳入的条带范围不同。当前门控对明显的波形异常有保护，N2 噪声识别能力仍需改进。报告位于 /data/1shared/gaojiajun/ECG_Agent/experiments/v1-noise-holter-5960776-zhot0Y/。其中旧 JSON 的 patients 字段统计的是条带编号前缀。
 
 - 原生测量保留独立的原始质量评估和拒判原因。频谱诊断包含低频基线漂移、高频成分及采样率允许时的 50/60 Hz 功率比例，极值平台作为削顶线索。定义版本在证据中保留，综合质量分数未标定。逐窗 ECGFounder 回放另存张量质量证据，核对形状、类型和有限值。原始质量和模型输入质量分别保存。Noise Holter 报告按标注等级提供诊断特征的中位数和 P95。
+
+- Hong 在 6e1033e 复算 Noise Holter 的 32,971 个 10 秒导联窗口。原有拒判计数一致。Clean、N1、N2 的高频功率比例 P95 分别为 0.63%、8.00%、43.50%，对应中位数为 0.121%、0.070%、0.013%。高频噪声只覆盖 N2 的部分表现。诊断仍用于分析分布，拒判阈值待独立验证。报告位于 /data/1shared/gaojiajun/ECG_Agent/experiments/v1-quality-evidence-6e1033e-JSW3TW/noise-10-seconds.json。
 
 ## AF Temporal Cell
 

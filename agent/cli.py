@@ -21,6 +21,7 @@ from .repositories.af_repository import AFRepository
 from .repositories.af_worker_repository import AFWorkerRepository
 from .repositories.projection_repository import ProjectionRepository
 from .repositories.rhythm_ingress_repository import RhythmIngress
+from .repositories.source_asset_repository import SourceAssetRepository
 from .repositories.sqlite_state_repository import StateStore
 from .schema import encode, now, timestamp
 from .state.patient_projection import patient_summary
@@ -67,6 +68,10 @@ def parser():
     dataset.add_argument("--rhythm-model-manifest", help="frozen, locally supplied ECGFounder AF head manifest")
     dataset.add_argument("--rhythm-preprocessed", help="directory of prepared rhythm model inputs")
     dataset.add_argument("--rhythm-device", default="cpu", choices=("cpu", "cuda"))
+    assets = commands.add_parser("source-assets", help="query registered waveform files for one replay record")
+    assets.add_argument("--patient", required=True)
+    assets.add_argument("--stream", required=True)
+    assets.add_argument("--record", required=True)
     patient = commands.add_parser("patient-summary", help="query recorded state for an explicit set of patient contexts")
     patient.add_argument("--patient", required=True)
     patient.add_argument("--context", action="append", required=True, help="monitoring context ID, repeat as needed")
@@ -149,6 +154,8 @@ def main(argv=None):
                     since=args.since, event_id=args.event_id, available_by=args.available_by,
                     state_mode=args.state_mode,
                 )
+            elif args.command == "source-assets":
+                result = SourceAssetRepository(store).for_record((args.patient, args.stream), args.record)
             elif args.command == "patient-summary":
                 result = patient_summary(store, args.patient, args.context, until=args.until, available_by=args.available_by)
             elif args.command == "alert-update":

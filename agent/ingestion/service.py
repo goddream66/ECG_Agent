@@ -5,9 +5,10 @@ import hashlib
 import json
 
 from agent.processing.pipeline_orchestrator import ANALYZER_VERSION
+from agent.processing.run_trace import processing_run
 from agent.events.detection import condition
 from agent.repositories.projection_repository import ProjectionRepository
-from agent.schema import encode, now, shift
+from agent.schema import encode, now, shift, stable_id
 
 
 class WindowIngestionService:
@@ -70,12 +71,31 @@ class WindowIngestionService:
                 boundary = True
             boundary = boundary or gap
             contiguous_start = start if boundary else previous["contiguous_start"]
+            started_at = now()
             measurement = analyzer(window)
             processed = now()
             if "raw_quality_assessment" in measurement:
                 measurement = measurement | {
                     "raw_quality_assessment": measurement["raw_quality_assessment"] | {"created_at": processed},
                 }
+            raw = measurement.get("raw_quality_assessment")
+            status = "success" if measurement["quality"] == "usable" else (
+                "partial_success" if measurement.get("raw_quality_status") == "usable" else "rejected"
+            )
+            asset_ids = list(dict.fromkeys((*window.source_asset_ids,
+                                           *(span["source_asset_id"] for span in window.source_spans))))
+            run = processing_run(
+                window_id, lead=window.lead, tool_name="native_ecg_measurement", tool_version=ANALYZER_VERSION,
+                config_version=stable_id(self.profile_json, raw["tool_version"] if raw else None),
+                started_at=started_at, completed_at=processed, status=status,
+                inputs={"record_id": window.record_id, "stream_id": window.stream_id,
+                        "source_sample_interval": [window.sample_start, window.sample_end],
+                        "sampling_rate_hz": window.fs, "source_unit": window.unit, "source_asset_ids": asset_ids},
+                quality_assessments=[raw["quality_assessment_id"]] if raw else [],
+                output_observations=[ProjectionRepository.evidence_id("ecg_observation", window_id, ANALYZER_VERSION)]
+                if status == "success" else [],
+                error_code=measurement["reason"],
+            )
             hr = measurement["heart_rate_bpm"]
             active_kind = condition(profile, hr)
             include_baseline = hr is not None and active_kind is None
@@ -93,7 +113,8 @@ class WindowIngestionService:
                 "gap_basis": (window.preceding_gap_basis or "stream_timestamp") if gap_start is not None else None,
                 "stream_segment_id": segment,
                 "window_identity": window.identity,
-                "source_spans": window.source_spans,
+                "source_spans": window.source_spans, "source_asset_ids": asset_ids,
+                "processing_run": run,
                 "stream_sample_start": window.sample_start, "stream_sample_end": window.sample_end,
                 "processing_temporal_mode": "bounded_lookahead",
                 "required_input_end_sample": window.sample_end,

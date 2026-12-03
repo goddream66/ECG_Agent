@@ -7,8 +7,9 @@ from pathlib import Path
 
 from agent.data import journal_windows, replay_wfdb
 from agent.data.adapters import iridia_af as iridia
-from agent.data.adapters.wfdb import normalize_record_path, wfdb_manifest
+from agent.data.adapters.wfdb import normalize_record_path, wfdb_manifest, wfdb_source_assets
 from agent.proactive import ProactiveEngine, drain_reviews
+from agent.repositories.source_asset_repository import SourceAssetRepository
 from agent.schema import MonitoringProfile, encode, now, shift
 from agent.trackers.health_state_tracker import project_pending
 from .rhythm_replay import replay_iridia_rhythm
@@ -33,6 +34,7 @@ def ingest(store, args):
                        start=args.start, time_basis=args.time_basis, lead=args.lead,
                        seconds=profile.window_seconds, stride=profile.stride_seconds)
         checksum, manifest = wfdb_manifest(path)
+        assets = wfdb_source_assets(path, manifest, args.record)
         with store.transaction(write=True):
             resume = store.checkpoint(scope, source)
             if resume and store.manifest_checksum(scope, args.record) is None:
@@ -40,8 +42,9 @@ def ingest(store, args):
                     lambda window: window.sample_start < resume, replay_wfdb(path, **options),
                 ), profile, resume)
             store.bind_manifest(scope, args.record, checksum, manifest)
+            SourceAssetRepository(store).register(scope, args.record, assets)
         windows = ((window, window.sample_start + profile.grid(window.fs)[1])
-                   for window in replay_wfdb(path, **options, resume_sample=resume))
+                   for window in replay_wfdb(path, **options, resume_sample=resume, assets=assets))
     else:
         stat = path.stat()
         source = f"{path}\x1f" + encode([stat.st_dev, stat.st_ino, engine.profile_json])
@@ -127,6 +130,7 @@ def bind_iridia_source(store, record, scope, args):
             "segment_tails": record.tails(), "gaps": record.gaps,
             "continuity_audit_ref": record.continuity_audit_ref,
         })
+        SourceAssetRepository(store).register(scope, record.record_id, record.assets())
         store.bind_record(scope, record.record_id, encode({
             "start": args.start, "fs": float(iridia.FS), "unit": args.unit,
             "lead": args.lead, "source": str(record.directory),

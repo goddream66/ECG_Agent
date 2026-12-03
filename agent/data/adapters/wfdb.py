@@ -4,7 +4,7 @@ from pathlib import Path
 
 import wfdb
 
-from agent.data.assets import sha256
+from agent.data.assets import SourceAsset, sha256
 from agent.schema import SignalWindow, stable_id
 
 
@@ -36,10 +36,25 @@ def wfdb_manifest(path):
     return stable_id(body), body
 
 
-def replay_wfdb(path, *, patient, stream, record, start, time_basis, lead, seconds, stride=None, resume_sample=0):
+def wfdb_source_assets(path, manifest, record_id):
+    return tuple(
+        SourceAsset.local(
+            path.parent / item["name"], dataset_id="wfdb_local", dataset_version="unversioned",
+            record_id=record_id, relative_path=item["name"],
+            file_format="wfdb_header" if item["name"] == f"{path.name}.hea" else "wfdb_signal",
+            checksum=item["sha256"],
+        )
+        for item in manifest["assets"]
+    )
+
+
+def replay_wfdb(path, *, patient, stream, record, start, time_basis, lead, seconds, stride=None, resume_sample=0, assets=()):
     path = normalize_record_path(path)
     header = read_header(path)
     index = header.sig_name.index(lead) if lead is not None else 0
+    asset_ids = tuple(asset.source_asset_id for asset in assets if asset.source_relative_path in {
+        f"{path.name}.hea", Path(header.file_name[index]).as_posix(),
+    })
     fs = float(header.fs)
     if not 80 <= fs <= 4000:
         raise ValueError("WFDB sampling rate must be between 80 and 4000 Hz")
@@ -57,5 +72,5 @@ def replay_wfdb(path, *, patient, stream, record, start, time_basis, lead, secon
             yield SignalWindow(
                 patient, stream, record, start, time_basis, block_start + offset,
                 fs, header.sig_name[index], header.units[index], f"{path}.hea",
-                block.p_signal[offset:offset + width, 0],
+                block.p_signal[offset:offset + width, 0], source_asset_ids=asset_ids,
             )
