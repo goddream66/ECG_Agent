@@ -26,6 +26,7 @@ def scan_drafts(rows, *, first_window_id, watermark, complete=False, stop_before
     conflict_ids = []
     latest_boundary = None
     visited = 0
+    last_observable_position = 0
     right = None
 
     def flush(*, interrupted=False, complete=False, cutoff=watermark, interruption=None):
@@ -34,7 +35,7 @@ def scan_drafts(rows, *, first_window_id, watermark, complete=False, stop_before
                 "candidates": candidates.copy(), "negatives": negatives.copy(), "bridged": bridged.copy(),
                 "interrupted": interrupted, "complete": complete, "cutoff": cutoff,
                 "conflicting_assessment_ids": conflict_ids.copy(),
-                "interruption": interruption,
+                "interruption": interruption, "flush_position": visited,
                 "left_censored": candidates[0]["window_id"] == first_window_id,
             })
         candidates.clear()
@@ -44,6 +45,8 @@ def scan_drafts(rows, *, first_window_id, watermark, complete=False, stop_before
 
     for row, step in rows:
         visited += 1
+        if row["status"] in ("candidate", "not_candidate"):
+            last_observable_position = visited
         had_candidates = bool(candidates)
         discontinuous = previous is not None and (
             row["gap"] or row["stream_key"] != previous["stream_key"]
@@ -83,6 +86,8 @@ def scan_drafts(rows, *, first_window_id, watermark, complete=False, stop_before
         previous, previous_step = row, step
     if right is None:
         flush(complete=complete)
+        if complete and episodes and episodes[-1]["interrupted"]:
+            episodes[-1]["interrupted_at_tail"] = last_observable_position < episodes[-1]["flush_position"]
     if latest_boundary is not None and latest_boundary != boundaries[-1]:
         boundaries.append(latest_boundary)
     return episodes, boundaries, right, visited

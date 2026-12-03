@@ -49,6 +49,8 @@ def test_traced_torchscript_af_head_and_manifest_checksums(tmp_path):
     manifest = ECGFounderModelManifest.load(manifest_path)
     runner = ECGFounderRunner(manifest)
     assert runner.infer(np.zeros((1, 1, 5000), dtype=np.float32)) == pytest.approx(2.0)
+    batch = np.stack((np.zeros((1, 5000), dtype=np.float32), np.ones((1, 5000), dtype=np.float32)))
+    assert runner.infer_batch(batch) == pytest.approx([2.0, 4.0])
     assert runner.provenance["runtime"]["torch"] == str(torch.__version__)
     assert runner.provenance["artifact_sha256"] == sha256(artifact)
     training.write_text('{"fixture": false}', encoding="utf-8")

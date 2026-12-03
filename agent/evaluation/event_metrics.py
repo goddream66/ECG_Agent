@@ -67,7 +67,7 @@ def score_episodes(predictions, references, benchmark_mask, iou_threshold, *, sy
     ref, excluded_ref = scoped_episodes(references, mask)
     pids, rids = sorted(pred), sorted(ref)
     n, m = len(pids), len(rids)
-    scores = np.zeros((n + m, n + m))
+    scores = np.zeros((n, m))
     cardinality_weight = min(n, m) + 1
     for i, pid in enumerate(pids):
         for j, rid in enumerate(rids):
@@ -89,6 +89,7 @@ def score_episodes(predictions, references, benchmark_mask, iou_threshold, *, sy
     eligible_seconds = duration(intersection(normalize(system_eligible), mask)) if system_eligible is not None else None
     return {
         "matches": matches, "tp": matched, "fp": n - matched, "fn": m - matched,
+        "event_f1": 2 * matched / (n + m) if n + m else None,
         "event_sensitivity": matched / m if m else None, "event_ppv": matched / n if n else None,
         "false_events_per_hour": (n - matched) * 3600 / scored_seconds,
         "benchmark_scored_seconds": scored_seconds,

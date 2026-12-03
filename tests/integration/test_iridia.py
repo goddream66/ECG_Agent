@@ -8,7 +8,7 @@ import pytest
 from agent import iridia
 from agent.cli import main
 from agent.data.assets import sha256
-from agent.processing.ecgfounder_preprocessing import UPSTREAM_COMMIT
+from agent.processing.ecgfounder_preprocessing import ECGFounderInputProfile, UPSTREAM_COMMIT
 from agent.proactive.event_detector import AFProfile
 from agent.proactive.event_pipeline import replay_af
 from agent.core import Task, run_task
@@ -241,3 +241,32 @@ def test_model_replay_waits_for_raw_guard_and_preserves_native_path(tmp_path, mo
     assert json.loads(capsys.readouterr().out)["rhythm"]["published"] == 0
     with StateStore(db) as store:
         assert json.loads(store.latest(scope)["body"])["measurement"]["heart_rate_bpm"] == 60
+
+
+def test_benchmark_mask_keeps_waveform_despite_model_abstention(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from agent.data.adapters import iridia_af
+    from agent.evaluation.capture_af import benchmark_mask, window_scores
+
+    metadata = make_record(tmp_path, monkeypatch, [8000, 6000])
+    part = tmp_path / f"{RECORD}_ecg_01.h5"
+    with h5py.File(part, "r+") as handle:
+        handle["nested/ecg"][1000:1200, 0] = np.nan
+    record = iridia_af.manifest(tmp_path, metadata, RECORD)
+    prep = ECGFounderInputProfile(left_guard_samples=100, right_guard_samples=100)
+
+    class Runner:
+        manifest = SimpleNamespace(preprocessing=prep)
+
+        def infer_batch(self, inputs):
+            assert inputs.shape[1:] == (1, 5000)
+            return [0.25] * len(inputs)
+
+    visible = 14000
+    with iridia_af.open_waveforms(record) as waveforms:
+        mask = benchmark_mask(record, waveforms, visible)
+        rows = window_scores(record, waveforms, Runner(), visible, "mV", 2)
+    assert mask == [[30, 45], [46, 70]]
+    assert rows[0]["score"] is None and rows[0]["abstention_reason"] == "unavailable_guard"
+    assert any(row["score"] == 0.25 for row in rows)
+    assert any(row["raw_quality"] == "unusable" and row["score"] is None for row in rows)

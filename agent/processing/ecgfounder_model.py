@@ -134,3 +134,11 @@ class ECGFounderRunner:
             if not isinstance(output, self.torch.Tensor):
                 raise ValueError("the ECGFounder AF head must return a tensor")
             return self.manifest.score(output.detach().cpu().numpy())
+
+
+    def infer_batch(self, inputs):
+        with self.torch.inference_mode():
+            output = self.model(self.torch.from_numpy(inputs).to(self.device))
+            if not isinstance(output, self.torch.Tensor) or output.shape != (len(inputs), len(self.manifest.class_mapping)):
+                raise ValueError("the ECGFounder AF head does not match the declared batch shape")
+            return [self.manifest.score(row) for row in output.detach().cpu().numpy()]

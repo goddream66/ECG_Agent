@@ -97,7 +97,7 @@ def evaluate_drafts(drafts, profile, *, watermark, complete=False):
             "interruption": draft["interruption"] if decision["status"] == "interrupted" else None,
             "left_censored": draft["left_censored"],
         })
-    if complete and episodes and episodes[-1]["status"] == "interrupted":
+    if complete and episodes and episodes[-1]["status"] == "interrupted" and drafts[-1].get("interrupted_at_tail"):
         episodes[-1].update(status="censored", reason="monitoring_ended_after_interruption",
                             right_censored=True, monitoring_end=watermark)
     return episodes
