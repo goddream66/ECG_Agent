@@ -6,6 +6,8 @@ import numpy as np
 import pytest
 import wfdb
 
+from agent.evaluation.native_measurements import main as native_measurements_main
+
 from agent.cli import main
 from agent.core import Task, run_task
 from agent.data import journal_windows
@@ -214,3 +216,26 @@ def test_alert_versions_with_independent_status_and_as_of_query(tmp_path, capsys
         ]
         event, = query(store, "events", 30)["result"]
         assert event["status"] == "recorded" and event["event_version"] == 1
+
+def test_native_benchmark_uses_annotated_beat_grid_and_reports_abstentions(tmp_path):
+    fs = FS
+    beats = np.arange(fs // 2, 35 * fs, fs)
+    time = np.arange(35 * fs)
+    signal = np.zeros(35 * fs)
+    for peak in beats[:20]:
+        signal += np.exp(-0.5 * ((time - peak) / (0.025 * fs)) ** 2)
+    signal[20 * fs:] = 0
+    wfdb.wrsamp("reference", fs=fs, units=["mV"], sig_name=["I"],
+                p_signal=signal[:, None], write_dir=str(tmp_path))
+    wfdb.wrann("reference", "qrsc", sample=beats, symbol=["N"] * len(beats), write_dir=str(tmp_path))
+    output = tmp_path / "native.json"
+    assert native_measurements_main([
+        "--record", str(tmp_path / "reference"), "--annotation", "qrsc", "--lead", "I",
+        "--beat-symbol", "N", "--tolerance-ms", "100", "--output", str(output),
+    ]) == 0
+    result = json.loads(output.read_text(encoding="utf-8"))
+    assert result["windows"] == 6 and result["reference_beats"] == 30
+    assert result["reference_beats_in_abstained_windows"] == 10
+    assert result["tp"] == 18 and result["fn"] == 12 and result["fp"] == 0
+    assert result["matched_adjacent_rr_error_ms"]["mae"] < 1
+    assert result["window_heart_rate_error_bpm"]["mae"] < 1
