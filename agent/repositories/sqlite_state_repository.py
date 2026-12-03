@@ -12,6 +12,7 @@ from .projection_repository import DDL as PROJECTION_DDL
 from .rule_repository import DDL as RULE_DDL
 from .source_asset_repository import DDL as SOURCE_ASSET_DDL
 from .migrations import Migration, migrate
+from .migrations.waveform_ingress import WAVEFORM_INGRESS_DDL
 from .migrations.alert_records import SQL as ALERT_RECORD_DDL
 from .migrations.af_aggregation_ranges import SQL as AF_AGGREGATION_DDL
 from .migrations.af_continuations import SQL as AF_CONTINUATION_DDL
@@ -104,6 +105,7 @@ class StateStore:
                 Migration(11, "rhythm-ingress", (RHYTHM_INGRESS_DDL,)),
                 Migration(12, "af-unobservable-continuations", (AF_CONTINUATION_DDL,)),
                 Migration(13, "waveform-source-assets", (SOURCE_ASSET_DDL,)),
+                Migration(14, "waveform-ingress", (WAVEFORM_INGRESS_DDL,)),
             ))
         except BaseException:
             self.db.close()

@@ -122,9 +122,11 @@ def test_cli_replays_wfdb_and_resumes_at_committed_sample(tmp_path, capsys):
             asset["source_asset_id"] for asset in assets
         }
         with store.transaction(write=True):
+            for table in ("waveform_conflicts", "waveform_segments", "waveform_chunks", "waveform_journals"):
+                store.db.execute(f"DROP TABLE {table}")
             store.db.execute("DROP TABLE replay_source_assets")
             store.db.execute("DROP TABLE source_assets")
-            store.db.execute("DELETE FROM schema_migrations WHERE version=13")
+            store.db.execute("DELETE FROM schema_migrations WHERE version>=13")
             store.db.execute("UPDATE state_repository_schema SET version=12")
             store.db.execute("PRAGMA user_version=12")
     assert main(replay) == 0

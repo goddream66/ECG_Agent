@@ -15,17 +15,17 @@
 | 设计 | 本版代码落点 | 待补齐或验收 |
 | --- | --- | --- |
 | [总体长期监测](../md/ECG_Agent_General_Longitudinal_Monitoring_V1.0.md) §16、§27–28 | agent/core、reactive、proactive、tools 分工。查询走共享编排器与证据校验器。 | Planner 当前采用确定性任务到工具的映射。规则提议已接入确定性 Planner 和工具执行。LLM 客户端、交互式计划修订和人工工作流仍待接入。 |
-| [使用场景与数据集](../md/V1_Use_Case_and_Dataset_Selection.md) §4、§7、§9 | IRIDIA-AF 为主回放路径，WFDB 用于辅助验证，参考标注留在评价层。 | 已做 IRIDIA-AF 文件边界审计与患者级划分。AFDB 已验收两条记录的原生 R 峰、RR 和 HR。辅助节律验证、NSRDB 阴性对照和 Noise Holter 质量专测仍待完成。 |
-| [统一数据模型与接入](../md/V1_Data_Schema_and_Adapter_Design.md) §4–9、§12 | data/adapters 和 schema 管理左闭右开的样本区间、文件哈希、来源区段、身份与时间语义。 | IRIDIA-AF、WFDB 已注册 SourceAsset。原生测量和逐窗 ECGFounder 证据带 Processing Run。实时采集和其他派生资产字段仍待补齐。 |
-| [窗口和流](../md/V1_Signal_Window_and_Streaming_Design.md) §4–9 | streaming/window_processor 和 replay_engine 使用 10 秒窗、5 秒步长。已验证文件偏移可用哈希绑定的审计清单提交。 | 已在真实记录核验跨文件映射和断点恢复。默认短文件边界保留未知间隔；实时波形的乱序重排和分块接入仍待实现。 |
-| [ECG 处理](../md/V1_ECG_Processing_Pipeline_Design.md) §6、§24–27、§39 | processing 分开原始质量、原生测量和上游节律契约。原生 R 峰不足时仍可消费质量合格的独立节律结果。 | 已在 IRIDIA-AF 训练线性 AF 头并做 GPU 回放。完整滤波对照的 Guard 验证、R 峰误差和分级信号质量验证仍待完成。 |
+| [使用场景与数据集](../md/V1_Use_Case_and_Dataset_Selection.md) §4、§7、§9 | IRIDIA-AF 为主回放路径，WFDB 用于辅助验证，参考标注留在评价层。 | 已做 IRIDIA-AF 文件边界审计与患者级划分。AFDB 已验收两条记录的原生 R 峰、RR 和 HR。Noise Holter 已进行分级对照。辅助节律验证、NSRDB 阴性对照和分级质量标定仍待完成。 |
+| [统一数据模型与接入](../md/V1_Data_Schema_and_Adapter_Design.md) §4–9、§12 | data/adapters 和 schema 管理左闭右开的样本区间、文件哈希、来源区段、身份与时间语义。 | IRIDIA-AF、WFDB 已注册 SourceAsset。原生测量和逐窗 ECGFounder 证据带 Processing Run。原始分块接入保留双导联或多导联原样本及块来源。分块归档与派生资产管理仍待补齐。 |
+| [窗口和流](../md/V1_Signal_Window_and_Streaming_Design.md) §4–9 | streaming/window_processor 和 replay_engine 使用 10 秒窗、5 秒步长。已验证文件偏移可用哈希绑定的审计清单提交。 | 已在真实记录核验跨文件映射和断点恢复。默认短文件边界保留未知间隔。追加日志入口支持原始波形分块、乱序暂存、水位释放、缺口查询和重启恢复。真实设备接入与时钟验收仍待完成。 |
+| [ECG 处理](../md/V1_ECG_Processing_Pipeline_Design.md) §6、§24–27、§39 | processing 分开原始质量、原生测量和上游节律契约。原生 R 峰不足时仍可消费质量合格的独立节律结果。 | 已在 IRIDIA-AF 训练线性 AF 头并做 GPU 回放。已做小样本 Guard 对照、AFDB 逐搏评价及 Noise Holter 拒判诊断。独立质量阈值和 Guard 配置仍需标定。 |
 | [端到端实验补充](../md/V1_IRIDIA_AF_End_to_End_Experiment_Addendum.md) §9–23 | 重叠切窗、节律证据右侧样本水位、5 秒 Temporal Cell、独立 Mask 的一对一 IoU 评价。 | 已对 20 条完整记录冻结协议并执行验证与留出测试。全部记录和真实节奏的检测延迟仍待验收。 |
 | [患者状态](../md/V1_Patient_State_Schema_Design.md) §7–9、§24–32 | state/state_builder 分开最新信号与最近有效生理状态，输出覆盖、基线、趋势和事件引用。 | 支持按 AF Profile 投影负担、覆盖率和告警，并按患者查询显式选定的监测上下文。真实长期基线和完整状态子模型仍待补齐。 |
 | [健康状态跟踪](../md/V1_Health_State_Tracker_Design.md) §16、§36–44 | trackers/health_state_tracker 只通过 Repository 投影。重叠 HR 按时长加权、RR 按 R 峰对去重。迟到更正生成新趋势版本。 | 真实数据上的基线和滚动口径仍需标定。 |
 | [状态 Repository](../md/V1_State_Repository_Design.md) §13–25 | repositories 集中 SQL。证据、快照、事件版本、两类检查点和 Outbox 保留事务边界，支持记录和重建两种 As-of。 | 已验证真实记录的断点恢复与数据库版本升级。持续多日写入、并发以及长期性能还需验收。 |
 | [事件检测](../md/V1_Event_Detection_Design.md) §7–13、§17–21 | proactive/event_detector 按窗口评估，区分候选、阴性、歧义、无法评价和失败。HR/RR 不能独立触发 AF。 | 真实数据已有窗口级和事件级评价。独立分级质量标签的覆盖率与拒判能力仍待评价。 |
 | [事件聚合](../md/V1_Event_Aggregator_Design.md) §13–21、§37–52 | proactive/event_aggregator 管理候选关联、缺口、支持区间、稳定 ID、Merge/Split。 | 已实现可选的短时阴性和不确定桥接、缺测片段关联及最短阳性支持时长。新增参数需通过验证组选择。 |
-| [事件生命周期](../md/V1_Event_Lifecycle_Design.md) §7–9、§24、§58–65 | proactive/event_lifecycle 按证据判断状态，Repository 原子提交版本、转换记录和生命周期 Outbox。 | 支持独立逐窗 Worker、节律输入乱序暂存和事务恢复。波形离线回放继续按逻辑样本顺序，真实采集的波形重排缓冲留待后续。批量 AF 回放的完成时间不能作为实时检测延迟。 |
+| [事件生命周期](../md/V1_Event_Lifecycle_Design.md) §7–9、§24、§58–65 | proactive/event_lifecycle 按证据判断状态，Repository 原子提交版本、转换记录和生命周期 Outbox。 | 支持独立逐窗 Worker、节律输入乱序暂存和事务恢复。离线回放按逻辑样本顺序。分块接入按源水位发布窗口。批量 AF 回放的完成时间不能作为实时检测延迟。 |
 | [规则引擎](../md/V1_Rule_Engine_Design.md) §5、§8–14、§16–19 | proactive/rule_engine 和 rules 实现版本化默认生命周期规则、受限 AST、三值逻辑、证据绑定、触发去重及待处理提议取消。 | 支持内部 AlertRequest 和审阅提议执行。复发、重复低质量和趋势规则默认关闭。定时触发与复杂时间操作符待补。 |
 
 ## 关键契约与入口
@@ -74,6 +74,8 @@
 - 当前数据目录共 167 条记录。122 个非末段均为 17,279,800 点，较名义 24 小时少 200 点。真实回放对该分界保留未知间隔。连续性依据单独审定后，可输入带文件哈希的偏移清单。
 - 388 条真实 ECG 标注的索引均落在文件内。时长差异仍需冻结评价口径。离线标注适配器保存原始字段、索引基数、规范化区间、可观察秒数、源时长、换算时长、差值和文件哈希。容差由实验配置显式提供。
 - Event Metrics 同时输出一对一事件配对与时长并集指标。传入独立 benchmark_mask 和 system_analysis_eligible 后，负担、覆盖率和每小时误报共用固定评价分母。删失事件的可观察支持纳入时长指标，完整事件配对另行排除并报告。
+
+- Hong 使用提交 549ecd7 回放 IRIDIA-AF 的 record_001 前 60 秒，登记 2 个原始 HDF5，保存 5 个窗口和 4 条节律处理记录，其中 3 个窗口得到 GPU 分数。核对证据引用均能追溯到登记文件。重跑相同水位新增 0 个窗口和 0 条节律记录。结果位于 /data/1shared/gaojiajun/ECG_Agent/experiments/v1-source-provenance-549ecd7-D6jI6f/。
 
 ## 原生 ECG 测量评价
 
@@ -158,3 +160,33 @@
 - 聚合及其检查点、Episode 版本与下游交接在同一事务保存。状态投影、规则和内部告警从已提交结果恢复，并以交接代数核对处理完成，避免并行消费者误确认新工作。离线 `af-replay` 仍可用于显式水位回放和最终删失。
 
 - Hong 用实验提交 efd92ce 验证真实 IRIDIA-AF 回放库副本。第一个 Worker 进程执行一次聚合后退出，保留待处理交接。第二个进程完成余下 12 个聚合步骤和 13 次交接。再次运行新增 0 版本，最终 AF 支持负担与同证据的批量回放一致。结果位于 /data/1shared/gaojiajun/ECG_Agent/experiments/v1-af-worker-efd92ce-BeAEtV。
+
+
+## 原始 ECG 分块接入
+
+用追加 JSONL 接收采集端的原始波形。示例命令绑定采样起点、200 Hz、导联顺序 I 和 II，选择 Lead I 做单导联原生测量。移除 --follow 可一次性处理当前文件。
+
+~~~text
+python -m agent.cli --db runtime/state.sqlite3 monitor-chunks incoming.jsonl --patient P001 --stream S001 --record R001 --start 2025-01-01T00:00:00Z --fs 200 --lead-name I --lead-name II --lead I --unit mV --follow
+python -m agent.cli --db runtime/state.sqlite3 waveform-status --patient P001 --stream S001 --record R001
+~~~
+
+- 每条 chunk 记录包含 type=chunk、stream_sample_start、source_sample_start、source_asset_id、source_file_name 和 samples。样本按时间优先排列，一行数据包含已注册的所有导联。单导联可用一维数组。可同时给出 stream_sample_end、source_sample_end 和 checksum。样本区间为左闭右开。校验值使用采样优先、连续小端 float64 字节的 SHA-256。
+- 每条 release 记录使用形如 {"type":"release","sample_end":12000} 的显式释放信号。只生成水位以内、且全部样本连续可读的固定网格窗口。仅追加 chunk 会暂存数据。发送端以自身的到达和排序策略决定水位何时推进。
+- SQLite v14 保存分块、已释放片段和冲突。字节游标与分块或释放记录一同提交。分析窗口与分析游标在单独的窗口事务中提交。重启先补做已释放但尚未提交的窗口，再读日志新增行。
+- waveform-status 输出已释放样本区间、缺口、受影响的不完整窗口网格和近期冲突。完全重投不重复存波形。重叠内容冲突和补入已封存缺口的迟到块记录原因并继续消费。超出输入契约的 JSONL 行停在原字节位置。采集过程须保持日志只追加，文件轮转使用新记录。
+- 窗口携带块 ID、源样本区间和块级校验值。此入口已接原生质量、HR/RR、状态及运行事件。可另用 rhythm-submit 输入外部节律证据。设备协议、设备时钟校准、自动超时断流和历史人工修订仍待实现。
+
+
+### 分块回放的 ECGFounder 节律推理
+
+对 200 Hz、Lead I、10 秒窗口和 5 秒步长，使用独立进程处理当前已释放波形。默认设备为 CUDA。可移除 --follow 一次性消费当前水位前的可用窗口。
+
+~~~text
+python -m agent.cli --db runtime/state.sqlite3 waveform-rhythm --patient P001 --stream S001 --record R001 --model-manifest af-model.json --device cuda --follow
+~~~
+
+- 工作进程从 SQLite 读取原始样本和已提交窗口。右保护区尚未完整释放时保留游标。水位确认保护区跨越缺口时保存不可分析证据，时间门槛为第一个已封存缺失样本的右边界。
+- 成功结果记录核心证据窗口、完整模型输入范围、精确分块来源、模型身份、质量和处理时间。结果、AF Worker 唤醒记录和模型检查点一同提交。重启跳过已提交结果。
+- AF Profile 的 producer、producer_version、score_semantics 应与命令输出匹配。分块入口的生产者使用 :waveform-journal 后缀。现有 AF Worker 根据订阅消费新增证据。
+- 时间语义为 bounded_lookahead。模型在右保护区到达后才可用。因果滤波、真实设备验证和独立实时模型评价仍待完成。

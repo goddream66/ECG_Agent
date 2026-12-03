@@ -1,17 +1,20 @@
 """Read committed lines from an append-only ECG journal."""
 
 import json
+import os
 from pathlib import Path
 import time
 
 from agent.schema import SignalWindow
 
 
-def journal_windows(path, *, patient, stream, follow=False, offset=0):
+def journal_entries(path, *, follow=False, offset=0, file_id=None):
     """Read complete JSON lines, retaining a partial last line in follow mode."""
     path = Path(path).resolve()
     with path.open("rb") as journal:
-        initial = path.stat()
+        initial = os.fstat(journal.fileno())
+        if file_id is not None and file_id != (initial.st_dev, initial.st_ino):
+            raise ValueError("input journal was replaced")
         if offset > initial.st_size:
             raise ValueError("input journal is shorter than its saved checkpoint")
         journal.seek(offset)
@@ -35,10 +38,22 @@ def journal_windows(path, *, patient, stream, follow=False, offset=0):
                 continue
             try:
                 payload = json.loads(line)
-                payload.pop("source_ref", None)
-                yield SignalWindow(
-                    patient_id=patient, stream_id=stream,
-                    source_ref=f"{path}#byte={start}", **payload,
-                ), journal.tell()
-            except (TypeError, ValueError, AttributeError) as exc:
+                if not isinstance(payload, dict):
+                    raise ValueError("expected a JSON object")
+            except ValueError as exc:
                 raise ValueError(f"invalid ECG journal entry at byte {start}: {exc}") from exc
+            yield payload, start, journal.tell()
+
+
+def journal_windows(path, *, patient, stream, follow=False, offset=0):
+    path = Path(path).resolve()
+    for payload, start, end in journal_entries(path, follow=follow, offset=offset):
+        try:
+            payload.pop("source_ref", None)
+            window = SignalWindow(
+                patient_id=patient, stream_id=stream,
+                source_ref=f"{path}#byte={start}", **payload,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid ECG journal entry at byte {start}: {exc}") from exc
+        yield window, end

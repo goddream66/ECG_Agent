@@ -415,6 +415,8 @@ def test_aggregation_migration_preserves_legacy_episode_heads(tmp_path):
                 store.db.execute(f"DROP TRIGGER IF EXISTS {trigger}")
             for table in ("af_worker_jobs", "af_runtime_inputs", "af_worker_subscriptions", "rhythm_ingress"):
                 store.db.execute(f"DROP TABLE {table}")
+            for table in ("waveform_conflicts", "waveform_segments", "waveform_chunks", "waveform_journals"):
+                store.db.execute(f"DROP TABLE {table}")
             store.db.execute("DROP TABLE replay_source_assets")
             store.db.execute("DROP TABLE source_assets")
             store.db.execute("DELETE FROM schema_migrations WHERE version>=6")
@@ -575,6 +577,8 @@ def test_legacy_temporal_profiles_rebuild_gap_evidence_through_worker(tmp_path):
                    SET body=json_remove(body,'$.continuity_status','$.interruption.kind','$.interruption.interval',
                         '$.unobservable_intervals','$.possible_continuation_of','$.preceding_unobservable_interval')"""
             )
+            for table in ("waveform_conflicts", "waveform_segments", "waveform_chunks", "waveform_journals"):
+                store.db.execute(f"DROP TABLE {table}")
             store.db.execute("DROP TABLE replay_source_assets")
             store.db.execute("DROP TABLE source_assets")
             store.db.execute("DELETE FROM schema_migrations WHERE version>=12")

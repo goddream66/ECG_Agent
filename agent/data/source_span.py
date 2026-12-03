@@ -6,13 +6,13 @@ from dataclasses import asdict, dataclass
 @dataclass(frozen=True)
 class SourceSpan:
     source_asset_id: str
-    source_file_index: int
+    source_file_index: int | None
     source_file_name: str
     source_file_sample_start: int
     source_file_sample_end: int
     stream_sample_start: int
     stream_sample_end: int
-    hdf5_key: str
+    hdf5_key: str | None
     source_sha256: str
     schema_version: str = "1.0"
 

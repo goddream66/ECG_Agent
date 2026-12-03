@@ -26,6 +26,8 @@ from .repositories.sqlite_state_repository import StateStore
 from .schema import encode, now, timestamp
 from .state.patient_projection import patient_summary
 from .streaming.replay_engine import ingest
+from .streaming.waveform_ingress import WaveformIngress, waveform_status
+from .streaming.waveform_rhythm import WaveformRhythm
 from .trackers.health_state_tracker import project_pending
 
 
@@ -54,6 +56,32 @@ def parser():
             command.add_argument("--event-id")
             command.add_argument("--available-by", type=timestamp, help="wall-clock evidence cutoff for state")
             command.add_argument("--state-mode", choices=["recorded", "reconstructed"], default="reconstructed")
+    chunks = commands.add_parser("monitor-chunks", help="monitor raw ECG chunks and source release records")
+    chunks.add_argument("path", help="append-only waveform JSONL")
+    chunks.add_argument("--patient", required=True)
+    chunks.add_argument("--stream", required=True)
+    chunks.add_argument("--record", required=True)
+    chunks.add_argument("--start", required=True, type=timestamp)
+    chunks.add_argument("--fs", required=True, type=float, help="acquisition sampling rate in Hz")
+    chunks.add_argument("--lead-name", required=True, action="append", help="lead in payload order; repeat as needed")
+    chunks.add_argument("--lead", required=True, help="selected single lead for ECG processing")
+    chunks.add_argument("--unit", required=True, choices=("mV", "uV", "V", "unknown"))
+    chunks.add_argument("--time-basis", default="acquisition", choices=("acquisition", "replay", "shifted"))
+    chunks.add_argument("--profile", help="monitoring profile JSON file")
+    chunks.add_argument("--follow", action="store_true", help="wait for new complete journal lines")
+    waveform = commands.add_parser("waveform-status", help="inspect released segments, gaps and recent conflicts")
+    waveform.add_argument("--patient", required=True)
+    waveform.add_argument("--stream", required=True)
+    waveform.add_argument("--record", required=True)
+    waveform.add_argument("--after-sample", type=int, default=0)
+    waveform.add_argument("--limit", type=int, default=100)
+    waveform_model = commands.add_parser("waveform-rhythm", help="score released raw ECG with bounded lookahead")
+    waveform_model.add_argument("--patient", required=True)
+    waveform_model.add_argument("--stream", required=True)
+    waveform_model.add_argument("--record", required=True)
+    waveform_model.add_argument("--model-manifest", required=True, type=Path)
+    waveform_model.add_argument("--device", default="cuda", choices=("cpu", "cuda"))
+    waveform_model.add_argument("--follow", action="store_true", help="continue draining as waveform samples are released")
     dataset = commands.add_parser("replay-iridia", help="replay one unpacked IRIDIA-AF record")
     dataset.add_argument("path", help="directory containing the record's HDF5 parts")
     dataset.add_argument("--metadata", required=True, help="official metadata CSV")
@@ -154,6 +182,24 @@ def main(argv=None):
                     since=args.since, event_id=args.event_id, available_by=args.available_by,
                     state_mode=args.state_mode,
                 )
+            elif args.command == "monitor-chunks":
+                result = WaveformIngress(store, args).ingest_journal(args.follow)
+            elif args.command == "waveform-status":
+                result = waveform_status(store, (args.patient, args.stream), args.record,
+                                         after=args.after_sample, limit=args.limit)
+            elif args.command == "waveform-rhythm":
+                rhythm = WaveformRhythm(store, (args.patient, args.stream), args.record,
+                                        args.model_manifest, args.device)
+                previous = None
+                while True:
+                    result = rhythm.drain()
+                    if not args.follow:
+                        break
+                    progress = result["released_until_sample"], result["awaiting_guard"]
+                    if result["published"] or progress != previous:
+                        print(encode(result), flush=True)
+                    previous = progress
+                    sleep(1)
             elif args.command == "source-assets":
                 result = SourceAssetRepository(store).for_record((args.patient, args.stream), args.record)
             elif args.command == "patient-summary":
