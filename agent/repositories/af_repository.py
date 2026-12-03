@@ -295,6 +295,28 @@ class AFRepository:
         )
         return {episode["event_id"]: episode for row in rows if (episode := json.loads(row["body"]))}
 
+    def effective_episode_neighbor(self, scope, key, anchor, *, before=False):
+        condition = "h.anchor_window_end<? ORDER BY h.anchor_window_end DESC" if before else (
+            "h.anchor_window_end>=? ORDER BY h.anchor_window_end"
+        )
+        row = self.db.execute(
+            f"""SELECT h.anchor_window_end,v.body FROM af_episode_heads h JOIN af_episode_versions v
+                  ON v.event_id=h.event_id AND v.version=h.version
+                WHERE h.patient=? AND h.stream=? AND h.profile_key=?
+                AND h.status NOT IN ('retracted','superseded') AND {condition} LIMIT 1""",
+            (*scope, key, anchor),
+        ).fetchone()
+        return (row["anchor_window_end"], json.loads(row["body"])) if row else (None, None)
+
+    def gap_has_observed_cells(self, scope, key, start, end):
+        return self.db.execute(
+            """SELECT 1 FROM af_temporal_cell_heads h JOIN af_temporal_cell_versions v
+                 ON v.cell_id=h.cell_id AND v.version=h.version
+               WHERE h.patient=? AND h.stream=? AND h.profile_key=? AND h.cell_end>? AND h.cell_end<=?
+                 AND json_extract(v.body,'$.state')!='unobservable' LIMIT 1""",
+            (*scope, key, start, end),
+        ).fetchone() is not None
+
     def previous_effective_anchor(self, scope, key, before):
         row = self.db.execute(
             """SELECT anchor_window_end FROM af_episode_heads
@@ -354,7 +376,7 @@ class AFRepository:
             ))
         return True
 
-    def append_episode(self, scope, key, anchor, episode):
+    def append_episode(self, scope, key, anchor, episode, *, transition=True):
         version_key = (episode["event_id"], episode["event_version"])
         self.db.execute("INSERT INTO af_episode_versions VALUES (?,?,?,?,?,?,?,?)", (
             *version_key, *scope, key, episode["available_at"], episode["decision_watermark"], encode(episode),
@@ -366,7 +388,7 @@ class AFRepository:
                    anchor_window_end=excluded.anchor_window_end,status=excluded.status""",
             (*version_key, *scope, key, episode.get("anchor_cell_end"), episode["status"], episode["anchor_window_id"]),
         )
-        if episode["previous_status"] != episode["status"]:
+        if transition and episode["previous_status"] != episode["status"]:
             self.db.execute("INSERT INTO af_lifecycle_transitions VALUES (?,?,?,?,?,?,?)", (
                 *version_key, episode["previous_status"], episode["status"], episode["reason"],
                 episode["available_at"], episode["decision_watermark"],

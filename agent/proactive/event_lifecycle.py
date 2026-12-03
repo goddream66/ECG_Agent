@@ -90,13 +90,20 @@ def evaluate_drafts(drafts, profile, *, watermark, complete=False):
                              complete=draft["complete"], watermark=draft["cutoff"],
                              profile=profile, conflict=bool(conflicts))
         evidence = episode_evidence(draft, decision, profile)
-        episodes.append(decision | evidence | {
+        episode = decision | evidence | {
             "event_type": "atrial_fibrillation",
             "aggregation_status": "stable" if draft["cutoff"] >= shift(decision["end"], profile.stability_seconds)
             else "open",
             "interruption": draft["interruption"] if decision["status"] == "interrupted" else None,
             "left_censored": draft["left_censored"],
-        })
+        }
+        interruption = episode["interruption"]
+        if interruption and interruption.get("kind") == "unobservable":
+            episode["continuity_status"] = "interrupted_by_unobservable_gap"
+            start, end = interruption["interval"]
+            if max(start, episode["end"]) < end:
+                episode["unobservable_intervals"] = [[max(start, episode["end"]), end]]
+        episodes.append(episode)
     if complete and episodes and episodes[-1]["status"] == "interrupted" and drafts[-1].get("interrupted_at_tail"):
         episodes[-1].update(status="censored", reason="monitoring_ended_after_interruption",
                             right_censored=True, monitoring_end=watermark)

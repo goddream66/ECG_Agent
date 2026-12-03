@@ -21,11 +21,13 @@ def operational(scope, row):
 
 def af(scope, row, time_domain):
     windows = tuple(dict.fromkeys(row.get("member_windows", ()) or (row["anchor_window_id"],)))
+    interruption = row.get("interruption") or {}
     evidence = tuple(dict.fromkeys((
         *row.get("candidate_ids", ()), *row.get("assessment_ids", ()),
         *(cell["revision_id"] for cell in row.get("positive_cells", ())),
         *row.get("bridged_cell_revision_ids", ()),
         *row.get("termination_assessment", {}).get("cell_revision_ids", ()),
+        *([interruption["assessment_id"]] if interruption.get("assessment_id") else ()),
     )))
     return EventEpisode(
         event_id=row["event_id"], event_type=row["event_type"],

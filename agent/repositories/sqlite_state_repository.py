@@ -13,6 +13,7 @@ from .rule_repository import DDL as RULE_DDL
 from .migrations import Migration, migrate
 from .migrations.alert_records import SQL as ALERT_RECORD_DDL
 from .migrations.af_aggregation_ranges import SQL as AF_AGGREGATION_DDL
+from .migrations.af_continuations import SQL as AF_CONTINUATION_DDL
 from .migrations.af_projection import SQL as AF_PROJECTION_DDL
 from .migrations.af_worker_jobs import SQL as AF_WORKER_DDL
 from .migrations.af_temporal_cells import SQL as AF_CELL_DDL
@@ -100,6 +101,7 @@ class StateStore:
                 Migration(9, "af-state-evidence-indexes", (AF_PROJECTION_DDL,)),
                 Migration(10, "af-worker-jobs", (AF_WORKER_DDL,)),
                 Migration(11, "rhythm-ingress", (RHYTHM_INGRESS_DDL,)),
+                Migration(12, "af-unobservable-continuations", (AF_CONTINUATION_DDL,)),
             ))
         except BaseException:
             self.db.close()

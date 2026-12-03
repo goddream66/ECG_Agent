@@ -497,6 +497,97 @@ def test_calibrated_cell_fusion_respects_right_guard_and_window_quality(tmp_path
         assert RuleRepository(store).support_is_traceable(SCOPE, updated)
 
 
+def test_unobservable_fragment_links_survive_incremental_replay_and_clear_after_late_negative(tmp_path):
+    with StateStore(tmp_path / "gap-links.sqlite3") as store:
+        windows = load(store, 5)
+        profile = replace(PROFILE, activation_windows=1, activation_seconds=5, temporal_cells={})
+        left = observation(windows[0], "AF_suspected")
+        right = observation(windows[4], "AF_suspected")
+        replay_af(store, SCOPE, profile, until=windows[2].end, observations=[left])
+        first, = events(store)
+        assert first["status"] == "interrupted"
+        assert first["continuity_status"] == "interrupted_by_unobservable_gap"
+        assert first["unobservable_intervals"] == [[shift(START, 10), shift(START, 15)]]
+        assert first["termination_boundary"] is None
+
+        replay_af(store, SCOPE, profile, observations=[right])
+        earlier, later = events(store)
+        assert earlier["event_id"] == first["event_id"]
+        assert later["possible_continuation_of"] == [earlier["event_id"]]
+        assert later["status"] == "active" and later["previous_status"] is None
+        assert store.db.execute("SELECT count(*) FROM af_lifecycle_transitions WHERE event_id=?",
+                                (later["event_id"],)).fetchone()[0] == 1
+        project_pending(store, SCOPE)
+        drain_rules(store, SCOPE)
+        activations = store.db.execute(
+            """SELECT count(*) FROM rule_trigger_versions
+               WHERE subject_id=? AND json_extract(body,'$.rule_id')='RE_EVT_001'""",
+            (later["event_id"],),
+        ).fetchone()[0]
+        assert activations == 1
+        assert later["preceding_unobservable_interval"] == [shift(START, 10), shift(START, 20)]
+        assert sum(item["supported_duration_seconds"] for item in (earlier, later)) == 20
+        assert replay_af(store, SCOPE, profile)["episode_versions_written"] == 0
+
+        replay_af(store, SCOPE, profile, observations=[observation(windows[2], "non_AF_or_other")])
+        corrected_earlier, corrected_later = events(store)
+        assert corrected_later["event_id"] == later["event_id"]
+        assert "possible_continuation_of" not in corrected_later
+        assert corrected_later["event_version"] > later["event_version"]
+        assert corrected_earlier["supported_duration_seconds"] == corrected_later["supported_duration_seconds"] == 10
+        assert events(store, later["available_at"])[1] == later
+        assert replay_af(store, SCOPE, profile)["episode_versions_written"] == 0
+
+
+def test_physical_gap_with_no_cells_preserves_separate_af_fragments(tmp_path):
+    with StateStore(tmp_path / "physical-gap.sqlite3") as store:
+        first, second = load(store, 2)
+        profile = replace(PROFILE, activation_windows=1, activation_seconds=5, temporal_cells={})
+        engine = ProactiveEngine(store, MonitoringProfile(stride_seconds=5))
+        after = replace(second, sample_start=25 * 125)
+        engine.ingest(after, source="test", cursor=after.sample_start + 625)
+        replay_af(store, SCOPE, profile,
+                  observations=[observation(window, "AF_suspected") for window in (first, second, after)])
+        left, right = events(store)
+        assert left["supported_duration_seconds"] == 15
+        assert right["supported_duration_seconds"] == 10
+        assert left["unobservable_intervals"] == [[shift(START, 15), shift(START, 25)]]
+        assert right["preceding_unobservable_interval"] == [shift(START, 15), shift(START, 25)]
+        assert right["possible_continuation_of"] == [left["event_id"]]
+
+
+def test_legacy_temporal_profiles_rebuild_gap_evidence_through_worker(tmp_path):
+    path = tmp_path / "legacy-continuation.sqlite3"
+    profile = replace(PROFILE, activation_windows=1, activation_seconds=5, temporal_cells={})
+    with StateStore(path) as store:
+        windows = load(store, 6)
+        af_worker.subscribe_af(store, SCOPE, profile, load_rule_set(None))
+        items = [observation(windows[i], "AF_suspected") for i in (0, 4)]
+        replay_af(store, SCOPE, profile, observations=items)
+        af_worker.drain_af_work(store, SCOPE)
+        left, right = events(store)
+        assert right["possible_continuation_of"] == [left["event_id"]]
+        with store.transaction(write=True):
+            store.db.execute(
+                """UPDATE af_episode_versions
+                   SET body=json_remove(body,'$.continuity_status','$.interruption.kind','$.interruption.interval',
+                        '$.unobservable_intervals','$.possible_continuation_of','$.preceding_unobservable_interval')"""
+            )
+            store.db.execute("DELETE FROM schema_migrations WHERE version=12")
+            store.db.execute("UPDATE state_repository_schema SET version=11")
+            store.db.execute("PRAGMA user_version=11")
+
+    with StateStore(path) as store:
+        assert "possible_continuation_of" not in events(store)[1]
+        result = af_worker.drain_af_work(store, SCOPE)
+        assert not result["work_pending"]
+        left_after, right_after = events(store)
+        assert right_after["possible_continuation_of"] == [left_after["event_id"]]
+        assert right_after["event_id"] == right["event_id"]
+        assert right_after["event_version"] > right["event_version"]
+        assert af_worker.drain_af_work(store, SCOPE)["episode_versions_written"] == 0
+
+
 def test_known_negative_bridge_counts_only_positive_cells(tmp_path):
     with StateStore(tmp_path / "cell-bridge.sqlite3") as store:
         windows = load(store, 5)

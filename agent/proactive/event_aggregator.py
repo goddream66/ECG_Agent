@@ -54,12 +54,17 @@ def scan_drafts(rows, *, first_window_id, watermark, complete=False, stop_before
             or row["start"] > previous["end"]
         )
         if discontinuous or row["status"] not in ("candidate", "not_candidate"):
-            flush(interrupted=True, cutoff=min(watermark, row["start"]), interruption={
-                "assessment_id": row["assessment_id"],
-                "reason": "stream_discontinuity" if discontinuous else row["reason"],
-                **({"cell_id": row["cell_id"], "cell_version": row["cell_version"], "cell_state": row["state"]}
-                   if "cell_id" in row else {}),
-            })
+            interruption = {"assessment_id": row["assessment_id"],
+                            "reason": "stream_discontinuity" if discontinuous else row["reason"]}
+            if "cell_id" in row:
+                interruption.update(cell_id=row["cell_id"], cell_version=row["cell_version"], cell_state=row["state"])
+                if discontinuous and previous["end"] < row["start"]:
+                    interruption.update(kind="unobservable", interval=[previous["end"], row["start"]])
+                elif row["state"] == "unobservable":
+                    interruption.update(kind="unobservable", interval=[row["start"], row["end"]])
+                elif row["state"] == "indeterminate":
+                    interruption.update(kind="indeterminate", interval=[row["start"], row["end"]])
+            flush(interrupted=True, cutoff=min(watermark, row["start"]), interruption=interruption)
         if row["status"] == "candidate" and candidates and row["start"] > candidates[-1]["end"]:
             gap_start = candidates[-1]["end"]
             if negatives and seconds(gap_start, row["start"]) <= known_negative_bridge:

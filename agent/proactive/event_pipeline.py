@@ -1,5 +1,6 @@
 """Orchestrate AF detection, aggregation and lifecycle within a replay transaction."""
 
+from bisect import bisect_right
 from collections import deque
 from contextlib import closing
 from dataclasses import asdict
@@ -8,7 +9,7 @@ import json
 from agent.processing.observations import RhythmObservation
 from agent.repositories.af_repository import AFRepository, import_observation
 from agent.repositories.projection_repository import ProjectionRepository
-from agent.schema import now
+from agent.schema import now, shift
 from .event_aggregator import reconcile, scan_drafts
 from .event_lifecycle import evaluate_drafts, guard_transition
 from .event_detector import assess
@@ -77,6 +78,8 @@ def apply_af_replay(store, scope, profile, *, until=None, complete=False, observ
     if not checkpoint or watermark != checkpoint["event_watermark"] or complete != checkpoint["complete"]:
         aggregation_dirty.append(latest["end"])
     pending = []
+    changed_episodes = set()
+    changed_cells = set(aggregation_dirty) if profile.temporal_cells else set()
     anchor = json.loads(latest["body"])
     for left, right, drafts, boundaries, visited in aggregate_ranges(
         repository, scope, profile.key, watermark, complete, sorted(set(aggregation_dirty)), stride, indexed,
@@ -84,12 +87,18 @@ def apply_af_replay(store, scope, profile, *, until=None, complete=False, observ
     ):
         episodes = evaluate_drafts(drafts, profile, watermark=watermark, complete=complete)
         heads = repository.episode_heads(scope, profile.key, left, right)
-        pending.extend(write_episode_versions(repository, scope, profile, watermark, anchor, episodes, heads))
+        for sequence, episode in write_episode_versions(repository, scope, profile, watermark, anchor, episodes, heads):
+            pending.append(sequence)
+            if profile.temporal_cells:
+                changed_episodes.add(episode["anchor_cell_end"])
         repository.replace_boundaries(scope, profile.key, left, right, boundaries)
         if profile.temporal_cells:
             report["aggregated_cells"] += visited
         else:
             report["aggregated_windows"] += visited
+    if changed_cells or changed_episodes:
+        pending.extend(reconcile_continuations(repository, scope, profile, watermark, anchor,
+                                               changed_cells, changed_episodes))
     projection = ProjectionRepository(store)
     target = max(pending, default=0)
     if profile.af_burden is not None:
@@ -153,27 +162,69 @@ def aggregate_ranges(repository, scope, key, watermark, complete, dirty, stride,
             break
 
 
+VERSION_FIELDS = {"event_version", "available_at", "decision_watermark", "previous_status",
+                  "first_detection_available_at", "activated_available_at", "closed_available_at"}
+CONTINUATION_FIELDS = {"possible_continuation_of", "preceding_unobservable_interval"}
+
+
 def write_episode_versions(repository, scope, profile, watermark, anchor, episodes, heads):
-    metadata = {"event_version", "available_at", "decision_watermark", "previous_status",
-                "first_detection_available_at", "activated_available_at", "closed_available_at"}
     for change in reconcile(scope, profile, episodes, heads):
         old = heads.get(change["event_id"])
         change = guard_transition(old, change, profile)
-        change = {k: v for k, v in change.items() if k not in metadata}
         change.update(profile_id=profile.profile_id, profile_version=profile.version)
-        if old and change == {k: v for k, v in old.items() if k not in metadata}:
-            continue
-        version = (old["event_version"] if old else 0) + 1
-        written = now()
-        prior_status = old["status"] if old else None
-        status = change["status"]
-        body = change | {
-            "event_version": version, "available_at": written, "decision_watermark": watermark,
-            "previous_status": prior_status,
-            "first_detection_available_at": old["first_detection_available_at"] if old else written,
-            "activated_available_at": written if status == "active" and prior_status != "active"
-            else old.get("activated_available_at") if old else None,
-            "closed_available_at": written if status == "closed" and prior_status != "closed"
-            else old.get("closed_available_at") if old else None,
-        }
-        yield repository.append_episode(scope, profile.key, anchor, body)
+        if old:
+            change.update({name: old[name] for name in CONTINUATION_FIELDS if name in old})
+        persisted = save_episode_revision(repository, scope, profile.key, watermark, anchor, change, old)
+        if persisted is not None:
+            yield persisted
+
+
+def save_episode_revision(repository, scope, key, watermark, anchor, change, old, *, continuation_only=False):
+    change = {k: v for k, v in change.items() if k not in VERSION_FIELDS}
+    if old and change == {k: v for k, v in old.items() if k not in VERSION_FIELDS}:
+        return None
+    version = (old["event_version"] if old else 0) + 1
+    written = now()
+    prior_status = old["status"] if old else None
+    status = change["status"]
+    body = change | {
+        "event_version": version, "available_at": written, "decision_watermark": watermark,
+        "previous_status": old["previous_status"] if continuation_only else prior_status,
+        "first_detection_available_at": old["first_detection_available_at"] if old else written,
+        "activated_available_at": written if status == "active" and prior_status != "active"
+        else old.get("activated_available_at") if old else None,
+        "closed_available_at": written if status == "closed" and prior_status != "closed"
+        else old.get("closed_available_at") if old else None,
+    }
+    return repository.append_episode(scope, key, anchor, body, transition=not continuation_only), body
+
+
+def reconcile_continuations(repository, scope, profile, watermark, anchor, changed_cells, changed_episodes):
+    # Changes around one fragment can also affect the link on its successor.
+    coordinates = sorted(changed_cells | changed_episodes | {shift(end, 0.000001) for end in changed_episodes})
+    key = profile.key
+    index = 0
+    while index < len(coordinates):
+        end, fragment = repository.effective_episode_neighbor(scope, key, coordinates[index])
+        if fragment is None:
+            break
+        _, predecessor = repository.effective_episode_neighbor(scope, key, end, before=True)
+        updated = {name: value for name, value in fragment.items() if name not in CONTINUATION_FIELDS}
+        if is_possible_continuation(repository, scope, key, predecessor, fragment):
+            updated.update(possible_continuation_of=[predecessor["event_id"]],
+                           preceding_unobservable_interval=[predecessor["end"], fragment["start"]])
+        persisted = save_episode_revision(repository, scope, key, watermark, anchor, updated, fragment,
+                                          continuation_only=True)
+        if persisted is not None:
+            yield persisted[0]
+        index = bisect_right(coordinates, end, lo=index)
+
+
+def is_possible_continuation(repository, scope, key, prior, fragment):
+    if (prior is None or prior.get("continuity_status") != "interrupted_by_unobservable_gap"
+            or prior["status"] != "interrupted" or prior["end"] >= fragment["start"]):
+        return False
+    left = repository.store.window(prior["anchor_window_id"])
+    right = repository.store.window(fragment["anchor_window_id"])
+    return (left is not None and right is not None and left["record"] == right["record"]
+            and not repository.gap_has_observed_cells(scope, key, prior["end"], fragment["start"]))
