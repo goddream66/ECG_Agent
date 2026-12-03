@@ -55,7 +55,7 @@ def scoped_episodes(episodes, mask):
     return groups, excluded
 
 
-def score_episodes(predictions, references, benchmark_mask, iou_threshold):
+def score_episodes(predictions, references, benchmark_mask, iou_threshold, *, system_eligible=None):
     """Score one patient/monitoring context, maximizing match count before IoU."""
     if type(iou_threshold) not in (int, float) or not 0 < iou_threshold <= 1:
         raise ValueError("IoU threshold must be in (0, 1]")
@@ -80,13 +80,30 @@ def score_episodes(predictions, references, benchmark_mask, iou_threshold):
         for i, j in zip(*linear_sum_assignment(scores, maximize=True)) if scores[i, j] > 0
     ] if n and m else []
     matched = len(matches)
+    predicted_support = normalize(part for episode in predictions for part in episode["intervals"])
+    reference_support = normalize(part for episode in references for part in episode["intervals"])
+    predicted_scored = list(intersection(predicted_support, mask))
+    reference_scored = list(intersection(reference_support, mask))
+    predicted_seconds, reference_seconds = duration(predicted_scored), duration(reference_scored)
+    shared_seconds = duration(intersection(predicted_scored, reference_scored))
+    eligible_seconds = duration(intersection(normalize(system_eligible), mask)) if system_eligible is not None else None
     return {
         "matches": matches, "tp": matched, "fp": n - matched, "fn": m - matched,
         "event_sensitivity": matched / m if m else None, "event_ppv": matched / n if n else None,
         "false_events_per_hour": (n - matched) * 3600 / scored_seconds,
         "benchmark_scored_seconds": scored_seconds,
-        "predicted_supported_seconds": duration(normalize(part for group in pred.values() for part in group)),
-        "reference_af_seconds": duration(normalize(part for group in ref.values() for part in group)),
+        "predicted_supported_seconds": predicted_seconds,
+        "reference_af_seconds": reference_seconds,
+        "matched_duration_seconds": shared_seconds,
+        "duration_sensitivity": shared_seconds / reference_seconds if reference_seconds else None,
+        "duration_ppv": shared_seconds / predicted_seconds if predicted_seconds else None,
+        "predicted_benchmark_af_burden": predicted_seconds / scored_seconds,
+        "reference_benchmark_af_burden": reference_seconds / scored_seconds,
+        "benchmark_af_burden_signed_error": (predicted_seconds - reference_seconds) / scored_seconds,
+        "system_analysis_eligible_seconds": eligible_seconds,
+        "system_coverage": eligible_seconds / scored_seconds if eligible_seconds is not None else None,
+        "censored_prediction_ids": sorted(item["id"] for item in predictions if item.get("censored")),
+        "censored_reference_ids": sorted(item["id"] for item in references if item.get("censored")),
         "excluded_prediction_ids": excluded_pred, "excluded_reference_ids": excluded_ref,
         "iou_threshold": iou_threshold,
     }
@@ -98,7 +115,8 @@ def main(argv=None):
     parser.add_argument("--iou-threshold", required=True, type=float, help="frozen validation-selected threshold")
     args = parser.parse_args(argv)
     data = json.loads(args.manifest.read_text(encoding="utf-8-sig"))
-    result = score_episodes(data["predictions"], data["references"], data["benchmark_mask"], args.iou_threshold)
+    result = score_episodes(data["predictions"], data["references"], data["benchmark_mask"], args.iou_threshold,
+                            system_eligible=data.get("system_analysis_eligible"))
     print(json.dumps(result, allow_nan=False, indent=2))
     return 0
 

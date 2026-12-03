@@ -5,6 +5,7 @@ from math import isfinite
 
 from agent.processing.observations import RhythmObservation
 from agent.schema import stable_id
+from .temporal_cells import CELL_SECONDS, TemporalCellProfile
 
 
 @dataclass(frozen=True)
@@ -27,8 +28,17 @@ class AFProfile:
     allowed_lateness_seconds: float = 0
     allow_reopen: bool = True
     allowed_producers: tuple[tuple[str, str], ...] = ()
+    temporal_cells: TemporalCellProfile | None = None
 
     def __post_init__(self):
+        if isinstance(self.temporal_cells, dict):
+            object.__setattr__(self, "temporal_cells", TemporalCellProfile(**self.temporal_cells))
+        if self.temporal_cells is not None and not isinstance(self.temporal_cells, TemporalCellProfile):
+            raise ValueError("temporal_cells must be a fusion profile")
+        if self.temporal_cells and self.temporal_cells.fusion == "calibrated_probability" and (
+            self.mode != "score" or self.score_semantics != "af_probability"
+        ):
+            raise ValueError("calibrated cell fusion requires the af_probability score contract")
         if not self.profile_id or not self.version:
             raise ValueError("AF profile ID and version are required")
         for value in (self.activation_windows, self.termination_windows):
@@ -71,6 +81,8 @@ class AFProfile:
             settings.pop("allow_reopen")
         if not self.allowed_producers:
             settings.pop("allowed_producers")
+        if self.temporal_cells is None:
+            settings.pop("temporal_cells")
         return stable_id(settings)
 
 
@@ -83,6 +95,7 @@ def assess(window, observations, profile):
     active = [item for item in eligible if item.status != "retracted"]
     qualities = {"usable", "usable_with_caution"} if profile.allow_caution else {"usable"}
     labels = set()
+    probability = None
     for item in active:
         if item.status != "success" or item.quality not in qualities:
             continue
@@ -92,6 +105,10 @@ def assess(window, observations, profile):
         elif (
             item.score_semantics == profile.score_semantics and item.score is not None
         ):
+            if profile.temporal_cells and profile.temporal_cells.fusion == "calibrated_probability":
+                if not 0 <= item.score <= 1:
+                    continue
+                probability = item.score
             labels.add("AF_suspected" if item.score >= profile.score_threshold else "non_AF_or_other")
     measurement = window["measurement"]
     if measurement.get("raw_quality_status", measurement["quality"]) not in qualities:
@@ -108,8 +125,14 @@ def assess(window, observations, profile):
         status, reason = "not_evaluable", "missing_eligible_primary_rhythm"
     ids = sorted(item.observation_id for item in eligible)
     assessment_id = stable_id("af-assessment-v1", window["window_id"], profile.key, ids, status, reason)
+    cell_fields = {}
+    if profile.temporal_cells:
+        step = window["sampling_rate_hz"] * CELL_SECONDS
+        if not step.is_integer():
+            raise ValueError("temporal cells require an integer number of source samples per five seconds")
+        cell_fields = {"af_probability": probability, "stride_samples": int(step)}
     return {
-        "assessment_id": assessment_id, "window_id": window["window_id"], "status": status,
+        **cell_fields, "assessment_id": assessment_id, "window_id": window["window_id"], "status": status,
         "reason": reason, "observation_ids": ids, "start": window["start"], "end": window["end"],
         "candidate_id": stable_id("af-candidate-v1", assessment_id) if status == "candidate" else None,
         "stream_key": [window["record_id"], window.get("stream_segment_id"), window["lead"], window["time_basis"]],

@@ -89,15 +89,11 @@ def evaluate_drafts(drafts, profile, *, watermark, complete=False):
         decision = lifecycle(candidates, draft["negatives"], interrupted=draft["interrupted"],
                              complete=draft["complete"], watermark=draft["cutoff"],
                              profile=profile, conflict=bool(conflicts))
-        episodes.append(decision | {
-            "event_type": "atrial_fibrillation", "boundary_semantics": "window_support",
+        evidence = episode_evidence(draft, decision, profile)
+        episodes.append(decision | evidence | {
+            "event_type": "atrial_fibrillation",
             "aggregation_status": "stable" if draft["cutoff"] >= shift(decision["end"], profile.stability_seconds)
             else "open",
-            "member_windows": [row["window_id"] for row in candidates],
-            "candidate_ids": [row["candidate_id"] for row in candidates],
-            "assessment_ids": [row["assessment_id"] for row in candidates]
-            + decision["termination_assessment"]["assessment_ids"] + conflicts,
-            "conflicting_assessment_ids": conflicts,
             "interruption": draft["interruption"] if decision["status"] == "interrupted" else None,
             "left_censored": draft["left_censored"],
         })
@@ -105,6 +101,43 @@ def evaluate_drafts(drafts, profile, *, watermark, complete=False):
         episodes[-1].update(status="censored", reason="monitoring_ended_after_interruption",
                             right_censored=True, monitoring_end=watermark)
     return episodes
+
+
+def episode_evidence(draft, decision, profile):
+    candidates = draft["candidates"]
+    conflicts = draft["conflicting_assessment_ids"]
+    termination_ids = decision["termination_assessment"]["assessment_ids"]
+    if profile.temporal_cells is None:
+        return {
+            "boundary_semantics": "window_support",
+            "member_windows": [row["window_id"] for row in candidates],
+            "candidate_ids": [row["candidate_id"] for row in candidates],
+            "assessment_ids": [row["assessment_id"] for row in candidates] + termination_ids + conflicts,
+            "conflicting_assessment_ids": conflicts,
+        }
+    termination = [row for row in draft["negatives"] if row["revision_id"] in termination_ids]
+    bridged = draft["bridged"]
+    cells = [*candidates, *bridged, *termination]
+    members = list(dict.fromkeys(window for row in candidates for window in row["support_window_ids"]))
+    decision["activation_assessment"].update(unique_windows=len(members), positive_cell_count=len(candidates))
+    assessment_ids = list(dict.fromkeys(item for row in cells for item in row["source_assessment_ids"]))
+    decision["termination_assessment"]["cell_revision_ids"] = termination_ids
+    decision["termination_assessment"]["assessment_ids"] = list(dict.fromkeys(
+        item for row in termination for item in row["source_assessment_ids"]
+    ))
+    return {
+        "boundary_semantics": "temporal_cell_support",
+        "member_windows": members,
+        "member_cell_ids": [row["cell_id"] for row in candidates],
+        "candidate_ids": list(dict.fromkeys(item for row in candidates for item in row["source_candidate_ids"])),
+        "assessment_ids": assessment_ids, "conflicting_assessment_ids": [],
+        "positive_cells": [
+            {"cell_id": row["cell_id"], "cell_version": row["cell_version"], "revision_id": row["revision_id"],
+             "source_window_id": row["support_window_ids"][0], "end": row["end"]} for row in candidates
+        ],
+        "bridged_known_negative_intervals": union((row["start"], row["end"]) for row in bridged),
+        "bridged_cell_revision_ids": [row["revision_id"] for row in bridged],
+    }
 
 
 def guard_transition(previous, proposed, profile):

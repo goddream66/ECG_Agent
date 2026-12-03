@@ -7,6 +7,7 @@ import pytest
 from agent.af_detection import AFProfile, RhythmObservation
 from agent.af_store import latest_episodes, replay_af
 from agent.alerts.lifecycle import AlertLifecycle
+from agent.cli import main
 from agent.core import Task, run_task
 from agent.core.proposal_workflow import run_pending_proposals
 from agent.patient_state import project_pending
@@ -403,6 +404,8 @@ def test_aggregation_migration_preserves_legacy_episode_heads(tmp_path):
             store.db.execute("DROP TABLE af_aggregation_boundaries")
             store.db.execute("DROP TABLE af_episode_heads")
             store.db.execute("DROP TABLE replay_source_releases")
+            store.db.execute("DROP TABLE af_temporal_cell_heads")
+            store.db.execute("DROP TABLE af_temporal_cell_versions")
             store.db.execute("DELETE FROM schema_migrations WHERE version>=6")
             store.db.execute("UPDATE state_repository_schema SET version=5")
             store.db.execute("PRAGMA user_version=5")
@@ -412,3 +415,111 @@ def test_aggregation_migration_preserves_legacy_episode_heads(tmp_path):
         assert first["episode_versions_written"] == 0 and first["aggregated_windows"] == 4
         assert replay_af(store, SCOPE, PROFILE)["aggregated_windows"] == 0
         assert events(store) == original
+
+
+def temporal_heads(store):
+    return [
+        json.loads(row["body"]) for row in store.db.execute(
+            """SELECT v.body FROM af_temporal_cell_heads h JOIN af_temporal_cell_versions v
+               ON h.cell_id=v.cell_id AND h.version=v.version ORDER BY h.cell_end""",
+        )
+    ]
+
+
+def test_cell_vote_support_excludes_ties_and_replays_late_revision(tmp_path, capsys):
+    with StateStore(tmp_path / "cells.sqlite3") as store:
+        windows = load(store, 3)
+        profile = replace(PROFILE, activation_windows=1, activation_seconds=5, temporal_cells={})
+        initial = [observation(windows[0], "AF_suspected"), observation(windows[1], "non_AF_or_other")]
+        replay_af(store, SCOPE, profile, until=windows[1].end, observations=initial)
+        original, = events(store)
+        assert original["supported_duration_seconds"] == 5
+        assert original["boundary_semantics"] == "temporal_cell_support"
+        assert [cell["state"] for cell in temporal_heads(store)] == ["positive", "indeterminate", "negative"]
+
+        late = observation(windows[1], "AF_suspected", revision="2", supersedes=initial[1].observation_id)
+        replay_af(store, SCOPE, profile, until=windows[1].end, observations=[late])
+        revised, = events(store)
+        assert revised["event_id"] == original["event_id"] and revised["event_version"] > original["event_version"]
+        assert revised["supported_duration_seconds"] == 15
+        assert revised["member_windows"] == [window.window_id for window in windows[:2]]
+        assert [cell["cell_version"] for cell in temporal_heads(store)] == [1, 2, 2]
+        assert events(store, original["available_at"]) == [original]
+        assert replay_af(store, SCOPE, profile, until=windows[1].end)["aggregated_cells"] == 0
+    args = ["--db", str(tmp_path / "cells.sqlite3"), "af-cells", "--patient", SCOPE[0], "--stream", SCOPE[1],
+            "--profile-id", profile.profile_id, "--profile-version", profile.version, "--until", windows[1].end]
+    assert main([*args, "--available-by", original["available_at"]]) == 0
+    historical = json.loads(capsys.readouterr().out)
+    assert [cell["state"] for cell in historical] == ["positive", "indeterminate", "negative"]
+    assert main([*args, "--since", shift(START, 5)]) == 0
+    latest = json.loads(capsys.readouterr().out)
+    assert len(latest) == 2 and all(cell["state"] == "positive" and cell["cell_version"] == 2 for cell in latest)
+
+
+def test_calibrated_cell_fusion_respects_right_guard_and_window_quality(tmp_path):
+    with StateStore(tmp_path / "cell-guard.sqlite3") as store:
+        windows = load(store, 4)
+        profile = replace(
+            PROFILE, activation_windows=1, activation_seconds=5,
+            mode="score", score_threshold=0.95, score_semantics="af_probability",
+            producer="fixture", producer_version="1", temporal_cells={
+                "fusion": "calibrated_probability", "calibration_id": "validation-locked",
+                "probability_threshold": 0.5,
+            },
+        )
+        items = [
+            replace(observation(windows[0], None), score=0.7, score_semantics="af_probability"),
+            replace(observation(windows[1], None), score=0.1, score_semantics="af_probability",
+                    required_input_end_sample=windows[2].sample_end),
+            replace(observation(windows[2], None), score=1.0, score_semantics="af_probability", quality="unusable"),
+        ]
+        replay_af(store, SCOPE, profile, until=windows[1].end, observations=items)
+        previous, = events(store)
+        assert previous["candidate_ids"] == [] and previous["supported_duration_seconds"] == 10
+        assert temporal_heads(store)[1]["probability"] == pytest.approx(0.7)
+        replay_af(store, SCOPE, profile, until=windows[2].end)
+        updated, = events(store)
+        assert updated["event_id"] == previous["event_id"]
+        assert updated["supported_duration_seconds"] == 5
+        cells = temporal_heads(store)
+        assert [cell["state"] for cell in cells] == ["positive", "negative", "negative", "unobservable"]
+        assert cells[1]["probability"] == pytest.approx(0.4)
+        from agent.repositories.rule_repository import RuleRepository
+        assert RuleRepository(store).support_is_traceable(SCOPE, updated)
+
+
+def test_known_negative_bridge_counts_only_positive_cells(tmp_path):
+    with StateStore(tmp_path / "cell-bridge.sqlite3") as store:
+        windows = load(store, 5)
+        profile = replace(PROFILE, activation_windows=2, activation_seconds=10, temporal_cells={
+            "max_bridge_known_negative_seconds": 5,
+        })
+        # Missing neighboring evidence contributes no vote. An eligible negative
+        # window controls the middle cells, as opposed to an unknown gap.
+        labels = ("AF_suspected", "analysis_unavailable", "non_AF_or_other", "AF_suspected", "AF_suspected")
+        items = [observation(window, label) for window, label in zip(windows, labels)]
+        replay_af(store, SCOPE, profile, observations=items)
+        result = events(store)
+        assert len(result) == 2  # The tied cell is indeterminate and cannot be bridged.
+
+    with StateStore(tmp_path / "bridge.sqlite3") as store:
+        windows = load(store, 4)
+        # Calibrated probabilities make the two overlaps on either side of
+        # the five-second negative span independently observable.
+        profile = replace(PROFILE, activation_windows=2, activation_seconds=10, mode="score",
+                          score_threshold=0.5, score_semantics="af_probability", producer="fixture",
+                          producer_version="1", temporal_cells={
+                              "fusion": "calibrated_probability", "calibration_id": "frozen",
+                              "probability_threshold": 0.6, "max_bridge_known_negative_seconds": 5,
+                          })
+        items = [
+            replace(observation(window, None), score=score, score_semantics="af_probability")
+            for window, score in zip(windows, (1.0, 0.3, 0.3, 1.0))
+        ]
+        replay_af(store, SCOPE, profile, observations=items)
+        episode, = events(store)
+        assert episode["supported_duration_seconds"] == 20
+        assert episode["bridged_known_negative_intervals"] == [[shift(START, 10), shift(START, 15)]]
+        assert episode["support_intervals"] == [
+            [shift(START, 0), shift(START, 10)], [shift(START, 15), shift(START, 25)],
+        ]

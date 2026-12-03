@@ -169,6 +169,73 @@ class AFRepository:
             (profile_key, *scope, since, watermark),
         )
 
+    def covering_assessments(self, scope, profile_key, end, watermark):
+        """Read only complete 10-second windows covering the requested five-second cell."""
+        rows = self.db.execute(
+            """SELECT a.body FROM windows w JOIN af_assessments a ON a.seq=(
+                   SELECT seq FROM af_assessments WHERE profile_key=? AND window_id=w.id ORDER BY seq DESC LIMIT 1
+               )
+               WHERE w.patient=? AND w.stream=? AND w.end IN (?,?) AND w.end<=?
+               AND w.start<=? ORDER BY w.end,w.id""",
+            (profile_key, *scope, end, shift(end, 5), watermark, shift(end, -5)),
+        )
+        return [json.loads(row["body"]) for row in rows]
+
+    def append_cell(self, scope, key, cell, watermark):
+        row = self.db.execute(
+            """SELECT v.revision_id,v.version FROM af_temporal_cell_heads h JOIN af_temporal_cell_versions v
+                 ON h.cell_id=v.cell_id AND h.version=v.version
+               WHERE h.patient=? AND h.stream=? AND h.profile_key=? AND h.cell_end=?""",
+            (*scope, key, cell["end"]),
+        ).fetchone()
+        if row and row["revision_id"] == cell["revision_id"]:
+            return False
+        version = row["version"] + 1 if row else 1
+        available = now()
+        value = dict(cell, cell_version=version, decision_watermark=watermark, available_at=available)
+        self.db.execute("INSERT INTO af_temporal_cell_versions VALUES (?,?,?,?,?,?,?,?,?,?)", (
+            cell["cell_id"], version, cell["revision_id"], *scope, key, cell["end"], watermark, available, encode(value),
+        ))
+        self.db.execute(
+            """INSERT INTO af_temporal_cell_heads VALUES (?,?,?,?,?,?)
+               ON CONFLICT(patient,stream,profile_key,cell_end)
+               DO UPDATE SET cell_id=excluded.cell_id,version=excluded.version""",
+            (*scope, key, cell["end"], cell["cell_id"], version),
+        )
+        return True
+
+    def temporal_cells_as_of(self, scope, profile_id, version, since, until, available_by, limit):
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError("temporal cell query limit must be between 1 and 1000")
+        if since and since >= until:
+            raise ValueError("since must precede until")
+        rows = self.db.execute(
+            """WITH eligible AS (
+                   SELECT c.body,c.cell_end,row_number() OVER(PARTITION BY c.cell_id ORDER BY c.version DESC) rank
+                   FROM af_profiles p JOIN af_temporal_cell_versions c
+                     ON c.patient=p.patient AND c.stream=p.stream AND c.profile_key=p.profile_key
+                   WHERE p.patient=? AND p.stream=? AND p.profile_id=? AND p.version=?
+                     AND c.cell_end>? AND c.cell_end<=? AND c.decision_watermark<=? AND c.available_at<=?
+               )
+               SELECT body FROM eligible WHERE rank=1 ORDER BY cell_end LIMIT ?""",
+            (*scope, profile_id, version, since or "", until, until, available_by, limit),
+        )
+        return [json.loads(row["body"]) for row in rows]
+
+    def first_cell(self, scope, key):
+        return self.db.execute(
+            """SELECT cell_id AS id,cell_end AS end FROM af_temporal_cell_heads
+               WHERE patient=? AND stream=? AND profile_key=? ORDER BY cell_end LIMIT 1""", (*scope, key),
+        ).fetchone()
+
+    def cell_heads(self, scope, key, watermark, *, since):
+        return self.db.execute(
+            """SELECT v.body FROM af_temporal_cell_heads h JOIN af_temporal_cell_versions v
+                 ON h.cell_id=v.cell_id AND h.version=v.version
+               WHERE h.patient=? AND h.stream=? AND h.profile_key=? AND h.cell_end>=? AND h.cell_end<=?
+               ORDER BY h.cell_end""", (*scope, key, since, watermark),
+        )
+
     def first_window(self, scope):
         return self.db.execute(
             "SELECT id,end FROM windows WHERE patient=? AND stream=? ORDER BY end LIMIT 1", scope,
@@ -275,10 +342,10 @@ class AFRepository:
         ))
         self.db.execute(
             """INSERT INTO af_episode_heads
-               SELECT ?,?,?,?,?,end,? FROM windows WHERE id=?
+               SELECT ?,?,?,?,?,coalesce(?,end),? FROM windows WHERE id=?
                ON CONFLICT(event_id) DO UPDATE SET version=excluded.version,
                    anchor_window_end=excluded.anchor_window_end,status=excluded.status""",
-            (*version_key, *scope, key, episode["status"], episode["anchor_window_id"]),
+            (*version_key, *scope, key, episode.get("anchor_cell_end"), episode["status"], episode["anchor_window_id"]),
         )
         if episode["previous_status"] != episode["status"]:
             self.db.execute("INSERT INTO af_lifecycle_transitions VALUES (?,?,?,?,?,?,?)", (

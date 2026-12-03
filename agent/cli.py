@@ -15,10 +15,11 @@ from .proactive.event_pipeline import replay_af
 from .proactive.rule_engine import drain_rules
 from .proactive.rules.profile import load_rule_set
 from .reactive.pipeline import query_state
+from .repositories.af_repository import AFRepository
 from .repositories.migrations import MigrationError
 from .repositories.projection_repository import ProjectionRepository
 from .repositories.sqlite_state_repository import StateStore
-from .schema import encode, timestamp
+from .schema import encode, now, timestamp
 from .streaming.replay_engine import ingest
 from .trackers.health_state_tracker import project_pending
 
@@ -75,6 +76,15 @@ def parser():
     af.add_argument("--until", type=timestamp)
     af.add_argument("--complete", action="store_true", help="explicitly mark the monitoring context complete")
     af.add_argument("--rule-profile", help="optional frozen Rule Set JSON")
+    cells = commands.add_parser("af-cells", help="query committed AF temporal cell decisions")
+    cells.add_argument("--patient", required=True)
+    cells.add_argument("--stream", required=True)
+    cells.add_argument("--profile-id", required=True)
+    cells.add_argument("--profile-version", required=True)
+    cells.add_argument("--since", type=timestamp)
+    cells.add_argument("--until", required=True, type=timestamp)
+    cells.add_argument("--available-by", type=timestamp)
+    cells.add_argument("--limit", type=int, default=100)
     rules = commands.add_parser("rule-replay", help="evaluate committed lifecycle and snapshot outbox entries")
     rules.add_argument("--patient", required=True)
     rules.add_argument("--stream", required=True)
@@ -131,6 +141,11 @@ def main(argv=None):
                 if created:
                     result["alerts_created"] = created
                 project_pending(store, scope)
+            elif args.command == "af-cells":
+                result = AFRepository(store).temporal_cells_as_of(
+                    (args.patient, args.stream), args.profile_id, args.profile_version,
+                    args.since, args.until, args.available_by or now(), args.limit,
+                )
             elif args.command == "af-replay":
                 scope = args.patient, args.stream
                 rule_set = load_rule_set(args.rule_profile)

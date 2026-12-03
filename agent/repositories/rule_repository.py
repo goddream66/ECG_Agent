@@ -163,7 +163,8 @@ class RuleRepository:
 
     def support_is_traceable(self, scope, episode):
         candidates, assessments = episode.get("candidate_ids"), episode.get("assessment_ids")
-        if not candidates or not assessments:
+        positive_cells = episode.get("positive_cells")
+        if not (candidates or positive_cells) or not assessments:
             return False
         row = self.db.execute(
             """SELECT v.profile_key FROM af_episode_versions v WHERE v.patient=? AND v.stream=?
@@ -173,6 +174,18 @@ class RuleRepository:
         if row is None:
             return False
         key = row["profile_key"]
+        if positive_cells:
+            count = self.db.execute(
+                """SELECT count(*) FROM json_each(?) refs JOIN af_temporal_cell_versions c
+                     ON c.cell_id=json_extract(refs.value,'$.cell_id')
+                    AND c.version=json_extract(refs.value,'$.cell_version')
+                    AND c.revision_id=json_extract(refs.value,'$.revision_id')
+                   WHERE c.patient=? AND c.stream=? AND c.profile_key=? AND c.available_at<=?
+                   AND c.decision_watermark<=? AND json_extract(c.body,'$.state')='positive'""",
+                (encode(positive_cells), *scope, key, episode["available_at"], episode["decision_watermark"]),
+            ).fetchone()[0]
+            if count != len(positive_cells):
+                return False
         count = self.db.execute(
             """SELECT count(*) FROM (
                  SELECT DISTINCT c.id FROM af_candidates c JOIN windows w ON w.id=c.window_id

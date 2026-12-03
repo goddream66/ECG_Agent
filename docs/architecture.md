@@ -19,7 +19,7 @@
 | [统一数据模型与接入](../md/V1_Data_Schema_and_Adapter_Design.md) §4–9、§12 | data/adapters 和 schema 管理左闭右开的样本区间、文件哈希、来源区段、身份与时间语义。 | 完整 SourceAsset、ProcessingRun 及其他数据集字段契约。 |
 | [窗口和流](../md/V1_Signal_Window_and_Streaming_Design.md) §4–9 | streaming/window_processor 和 replay_engine 使用 10 秒窗、5 秒步长。已验证文件偏移可用哈希绑定的审计清单提交。 | 默认 24 小时分段坐标上的短文件边界仍需真实数据审计。 |
 | [ECG 处理](../md/V1_ECG_Processing_Pipeline_Design.md) §6、§24–27、§39 | processing 分开原始质量、原生测量和上游节律契约。原生 R 峰不足时仍可消费质量合格的独立节律结果。 | 可选 ECGFounder 路径已接入提交窗口和右侧保护区。真实训练权重和 IRIDIA-AF 模型性能仍需验证。 |
-| [端到端实验补充](../md/V1_IRIDIA_AF_End_to_End_Experiment_Addendum.md) §9–13、§18–23 | 重叠切窗、节律证据右侧样本水位、独立 Mask 的一对一 IoU 评价。 | Temporal Cell 融合尚未接入正式实验路径。还需冻结 Mask、患者划分、阈值、边界误差和延迟口径。 |
+| [端到端实验补充](../md/V1_IRIDIA_AF_End_to_End_Experiment_Addendum.md) §9–23 | 重叠切窗、节律证据右侧样本水位、5 秒 Temporal Cell、独立 Mask 的一对一 IoU 评价。 | 还需冻结 Mask、患者划分、模型阈值、边界误差和延迟口径。 |
 | [患者状态](../md/V1_Patient_State_Schema_Design.md) §7–9、§24–32 | state/state_builder 分开最新信号与最近有效生理状态，输出覆盖、基线、趋势和事件引用。 | 当前以监测上下文为范围。临床 AF burden 保持未计算，患者跨上下文投影待补。 |
 | [健康状态跟踪](../md/V1_Health_State_Tracker_Design.md) §16、§36–44 | trackers/health_state_tracker 只通过 Repository 投影。重叠 HR 按时长加权、RR 按 R 峰对去重。迟到更正生成新趋势版本。 | 真实数据上的基线和滚动口径仍需标定。 |
 | [状态 Repository](../md/V1_State_Repository_Design.md) §13–25 | repositories 集中 SQL。证据、快照、事件版本、两类检查点和 Outbox 保留事务边界，支持记录和重建两种 As-of。 | 用真实长程回放补全迁移、故障恢复和性能验收。 |
@@ -59,3 +59,19 @@
 - `preprocessing` 固定 `left_guard_samples` 和 `right_guard_samples`，单位是 200 Hz 的源样本。先用 5:2 多相重采样，再按锁定的 ECGFounder 单导联滤波链处理，裁出 5000 点后做窗口内 Z-score。保护区跨入校准段、断流或记录之外时记录不可用。右侧保护区尚未释放时保留模型游标等待后续回放。
 - `output_semantics` 支持 `binary_logit`、`class_logits`、`af_probability`。单输出时 `class_mapping` 为 `["AF"]`。双类输出按模型约定顺序包含 `AF` 与 `non_AF`，AF 分数为两者 logit 之差。正式 AF Profile 使用回放返回的 `producer`、`producer_version` 和 `score_semantics`，阈值由已冻结的验证实验给出。原始证据分别保留模型、保护区、源文件和样本范围。
 - 原始样本释放水位与完整窗口水位分别保存。AF 可在右保护区释放后推进到该时间，状态仍标明最近一次完整窗口的时间。固定提交的 [单导联示例](https://github.com/PKUDigitalHealth/ECGFounder/blob/04edac702b61c91face519774ddcc0cd712fef23/dataset.py)、[滤波实现](https://github.com/PKUDigitalHealth/ECGFounder/blob/04edac702b61c91face519774ddcc0cd712fef23/util.py) 和 [微调入口](https://github.com/PKUDigitalHealth/ECGFounder/blob/04edac702b61c91face519774ddcc0cd712fef23/finetune_model.py) 记录在实验来源里。
+
+
+## IRIDIA-AF 真实数据工程验收
+
+- Hong 使用实验提交 75916e9，在 record_001 文件分界附近读取真实 HDF5。对照每个窗口的 SourceSpan 与原始文件样本。模拟事务内进程退出后恢复 4 个窗口，共保存 6 个窗口。重放同一范围新增 0 窗，SQLite 完整性检查通过。
+- 当前数据目录共 167 条记录。122 个非末段均为 17,279,800 点，较名义 24 小时少 200 点。真实回放对该分界保留未知间隔。连续性依据单独审定后，可输入带文件哈希的偏移清单。
+- 388 条真实 ECG 标注的索引均落在文件内。时长差异仍需冻结评价口径。离线标注适配器保存原始字段、索引基数、规范化区间、可观察秒数、源时长、换算时长、差值和文件哈希。容差由实验配置显式提供。
+- Event Metrics 同时输出一对一事件配对与时长并集指标。传入独立 benchmark_mask 和 system_analysis_eligible 后，负担、覆盖率和每小时误报共用固定评价分母。删失事件的可观察支持纳入时长指标，完整事件配对另行排除并报告。
+
+## AF Temporal Cell
+
+- IRIDIA-AF 的 AF Profile 增加可选 `temporal_cells`。空对象启用投票，`fusion` 设为 `calibrated_probability` 时还需明确 `calibration_id` 和 `probability_threshold`。后者使用固定生产者的 `af_probability`。仅建议将已经在验证集完成校准的分数用于该模式。
+- 在 10 秒窗、5 秒步长下，每个合格窗口只给完整覆盖的两个 5 秒 Cell 提供证据。平票记为不确定。迟到证据只改写所影响的 Cell 版本，Episode 聚合从已记录分界局部重算。已有窗口模式的 Profile 保持可重放。
+- 启用 Cell 时，原 `activation_windows` 和 `termination_windows` 参数以确认 Cell 数解释，秒数参数继续约束时长。默认任何间隔都不桥接。`max_bridge_known_negative_seconds` 可明确放开已知阴性桥接。桥接时长从阳性支持中扣除。不确定、不可观察和跨段间隔始终切断。
+- `af-cells` 按患者、监测流、Profile ID/版本、事件水位和可用时间查询具体决策。Episode 记录阳性 Cell 版本与对应窗口，终止和桥接记录也保留来源。边界语义为 `temporal_cell_support`。
+\n- 离线入口 python -m agent.evaluation.patient_split 根据官方元数据和 ECG 标注生成版本化 split_manifest.csv。比例和种子由实验明确传入。按患者分组，按事件数顺序平衡分配，并记录患者数、多记录患者数、事件数和输入哈希。运行时接入和回放不读取该清单。\n

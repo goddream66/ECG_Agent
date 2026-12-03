@@ -11,6 +11,7 @@ from agent.schema import now
 from .event_aggregator import reconcile, scan_drafts
 from .event_lifecycle import evaluate_drafts, guard_transition
 from .event_detector import assess
+from .temporal_cells import CELL_SECONDS, aggregation_row, rebuild_cells
 
 
 def replay_af(store, scope, profile, *, until=None, complete=False, observations=()):
@@ -39,6 +40,10 @@ def replay_af(store, scope, profile, *, until=None, complete=False, observations
         if state["complete"] and watermark != state["watermark"]:
             raise ValueError("a completed AF replay may be revised only at its final watermark")
         complete = complete or bool(state["complete"])
+        settings = store.monitoring_profile(scope)
+        stride = settings.get("stride_seconds") or settings["window_seconds"]
+        if profile.temporal_cells and (stride != CELL_SECONDS or settings["window_seconds"] != 2 * CELL_SECONDS):
+            raise ValueError("AF temporal cells require 10-second windows and a five-second stride")
         checkpoint = repository.processing_checkpoint(scope, profile.key)
         cutoff = repository.rhythm_change_seq()
         dirty = []
@@ -51,26 +56,33 @@ def replay_af(store, scope, profile, *, until=None, complete=False, observations
                 dirty.append(window["end"])
         report = {"imported_observations": imported, "updated_assessments": len(dirty),
                   "episode_versions_written": 0, "decision_watermark": watermark, "aggregated_windows": 0}
+        aggregation_dirty = dirty
+        if profile.temporal_cells:
+            aggregation_dirty = rebuild_cells(repository, scope, profile, watermark, dirty)
+            report["updated_temporal_cells"] = len(aggregation_dirty)
+            report["aggregated_cells"] = 0
         indexed = repository.boundary_before(scope, profile.key, "~") is not None
-        if indexed and checkpoint and not dirty and watermark == checkpoint["event_watermark"] and complete == checkpoint["complete"]:
+        if indexed and checkpoint and not aggregation_dirty and watermark == checkpoint["event_watermark"] and complete == checkpoint["complete"]:
             count = checkpoint["episode_count"]
             repository.save_processing_checkpoint(scope, profile.key, latest["id"], cutoff, watermark, complete, count)
             return dict(report, episode_count=count)
 
         if not checkpoint or watermark != checkpoint["event_watermark"] or complete != checkpoint["complete"]:
-            dirty.append(latest["end"])
-        settings = store.monitoring_profile(scope)
-        stride = settings.get("stride_seconds") or settings["window_seconds"]
+            aggregation_dirty.append(latest["end"])
         pending = []
         anchor = json.loads(latest["body"])
         for left, right, drafts, boundaries, visited in aggregate_ranges(
-            repository, scope, profile.key, watermark, complete, sorted(set(dirty)), stride, indexed,
+            repository, scope, profile.key, watermark, complete, sorted(set(aggregation_dirty)), stride, indexed,
+            **({"cells": profile.temporal_cells} if profile.temporal_cells else {}),
         ):
             episodes = evaluate_drafts(drafts, profile, watermark=watermark, complete=complete)
             heads = repository.episode_heads(scope, profile.key, left, right)
             pending.extend(write_episode_versions(repository, scope, profile, watermark, anchor, episodes, heads))
             repository.replace_boundaries(scope, profile.key, left, right, boundaries)
-            report["aggregated_windows"] += visited
+            if profile.temporal_cells:
+                report["aggregated_cells"] += visited
+            else:
+                report["aggregated_windows"] += visited
         if pending:
             ProjectionRepository(store).enqueue(scope, max(pending))
         repository.advance_profile(scope, profile, watermark, complete)
@@ -79,8 +91,8 @@ def replay_af(store, scope, profile, *, until=None, complete=False, observations
         return dict(report, episode_versions_written=len(pending), episode_count=count)
 
 
-def aggregate_ranges(repository, scope, key, watermark, complete, dirty, stride, indexed):
-    first = repository.first_window(scope)
+def aggregate_ranges(repository, scope, key, watermark, complete, dirty, stride, indexed, *, cells=None):
+    first = repository.first_cell(scope, key) if cells else repository.first_window(scope)
     remaining = deque(dirty)
     if not indexed:
         remaining.appendleft(first["end"])
@@ -105,11 +117,16 @@ def aggregate_ranges(repository, scope, key, watermark, complete, dirty, stride,
                 old_boundary = next(right_candidates, None)
             return boundary > impact and old_boundary is not None and boundary == old_boundary["window_end"]
 
-        with closing(right_candidates), closing(repository.assessment_heads(scope, key, watermark, since=left)) as rows:
+        query = repository.cell_heads if cells else repository.assessment_heads
+        with closing(right_candidates), closing(query(scope, key, watermark, since=left)) as rows:
+            evidence = (json.loads(row["body"]) for row in rows) if cells else None
+            scan_rows = ((aggregation_row(row), row["stride_samples"]) for row in evidence) if cells else (
+                (json.loads(row["body"]), round(stride * row["fs"])) for row in rows
+            )
             drafts, boundaries, right, visited = scan_drafts(
-                ((json.loads(row["body"]), round(stride * row["fs"])) for row in rows),
-                first_window_id=first["id"], watermark=watermark, complete=complete,
+                scan_rows, first_window_id=first["id"], watermark=watermark, complete=complete,
                 stop_before=stopped_at if indexed and not complete else None,
+                known_negative_bridge=cells.max_bridge_known_negative_seconds if cells else 0,
             )
         yield left, right, drafts, boundaries, visited
         if right is None:

@@ -90,12 +90,22 @@ def test_gap_and_reference_mapping_across_three_parts(tmp_path, monkeypatch):
     assert windows[0][0].preceding_gap == (7500, 8000)
     labels = tmp_path / "labels.csv"
     labels.write_text(
-        "start_file_index,start_qrs_index,end_file_index,end_qrs_index\n0,7000,2,1000\n", encoding="utf-8",
+        "start_file_index,start_qrs_index,end_file_index,end_qrs_index,af_duration\n1,7001,3,1001,47.5\n",
+        encoding="utf-8",
     )
-    episode, = reference_episodes(record, labels)
-    assert episode["stream_sample_end"] == 17000
+    episode, = reference_episodes(record, labels, file_index_base=1, qrs_index_base=1,
+                                  duration_tolerance_seconds=1)
+    assert (episode["stream_sample_start"], episode["stream_sample_end"]) == (7000, 17000)
+    assert episode["source_start_qrs_index"] == 7001
     assert episode["spans_unobservable_gap"]
+    assert episode["continuity_status"] == "unknown_or_discontinuous"
     assert [s["source_file_index"] for s in episode["source_spans"]] == [0, 1, 2]
+    assert episode["computed_af_duration_seconds"] == 50
+    assert episode["observed_seconds"] == episode["source_af_duration_seconds"] == 47.5
+    assert episode["duration_audit_status"] == "outside_tolerance"
+    assert episode["annotation_provenance"]["asset_sha256"] == sha256(labels)
+    with pytest.raises(ValueError, match="index outside"):
+        list(reference_episodes(record, labels))
 
 
 def test_overlap_payload_conflict_rolls_back_checkpoint(tmp_path, monkeypatch):

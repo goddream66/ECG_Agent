@@ -23,3 +23,19 @@ def test_cardinality_is_prioritized_over_a_single_best_overlap():
     assert {(p["prediction_id"], p["reference_id"]) for p in result["matches"]} == {
         ("p1", "r2"), ("p2", "r1"),
     }
+
+
+def test_burden_and_coverage_use_fixed_mask_and_keep_observable_censored_support():
+    result = score_episodes(
+        [dict(episode("partial", 0, 20), censored=True), episode("p2", 40, 55)],
+        [dict(episode("r1", 0, 30), censored=True), episode("r2", 50, 60)],
+        [[0, 10], [20, 60]], 0.3, system_eligible=[[0, 10], [40, 55]],
+    )
+    assert result["benchmark_scored_seconds"] == 50
+    assert result["system_coverage"] == result["predicted_benchmark_af_burden"] == 0.5
+    assert result["reference_benchmark_af_burden"] == 0.6
+    assert result["benchmark_af_burden_signed_error"] == -0.1
+    assert result["matched_duration_seconds"] == 15
+    assert result["duration_sensitivity"] == 0.5 and result["duration_ppv"] == 0.6
+    assert result["censored_reference_ids"] == ["r1"]
+    assert result["excluded_prediction_ids"] == ["partial"]
