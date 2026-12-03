@@ -1,5 +1,5 @@
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 import numpy as np
 import pytest
@@ -12,9 +12,12 @@ from agent.core import Task, run_task
 from agent.core.proposal_workflow import run_pending_proposals
 from agent.patient_state import project_pending
 from agent.proactive import ProactiveEngine, event_pipeline
+from agent.proactive import af_worker
 from agent.proactive.rule_engine import drain_rules
 from agent.proactive.rules.profile import load_rule_set
+from agent.repositories.af_worker_repository import AFWorkerRepository
 from agent.repositories.projection_repository import ProjectionRepository
+from agent.repositories.rhythm_ingress_repository import RhythmIngress
 from agent.schema import MonitoringProfile, SignalWindow, now, shift
 from agent.state import StateStore
 
@@ -408,6 +411,10 @@ def test_aggregation_migration_preserves_legacy_episode_heads(tmp_path):
             store.db.execute("DROP TABLE af_temporal_cell_versions")
             store.db.execute("DROP INDEX af_coverage_evidence_asof")
             store.db.execute("DROP INDEX af_episode_evidence_identity")
+            for trigger in ("af_runtime_queue_input", "af_runtime_window", "af_runtime_rhythm", "af_runtime_release"):
+                store.db.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+            for table in ("af_worker_jobs", "af_runtime_inputs", "af_worker_subscriptions", "rhythm_ingress"):
+                store.db.execute(f"DROP TABLE {table}")
             store.db.execute("DELETE FROM schema_migrations WHERE version>=6")
             store.db.execute("UPDATE state_repository_schema SET version=5")
             store.db.execute("PRAGMA user_version=5")
@@ -593,3 +600,122 @@ def test_af_burden_does_not_mix_profiles_or_fill_unclassified_rhythm(tmp_path):
         assert incomplete["denominator_seconds"] == 20 and incomplete["value"] is None
         assert incomplete["uncertainty"]["reason"] == "valid_signal_contains_unclassified_rhythm"
         assert metrics[profile.profile_id] == first
+
+
+def test_worker_restarts_between_aggregation_and_downstream_and_resolves_out_of_order_input(tmp_path, capsys):
+    path = tmp_path / "worker.sqlite3"
+    scope_args = ["--patient", SCOPE[0], "--stream", SCOPE[1]]
+    config = tmp_path / "profile.json"
+    config.write_text(json.dumps(asdict(PROFILE)), encoding="utf-8")
+    with StateStore(tmp_path / "fixture-source.sqlite3") as fixture:
+        windows = load(fixture, 2)
+    early = observation(windows[0], "AF_suspected")
+    late_parent = observation(windows[1], "non_AF_or_other")
+    child = observation(windows[1], "AF_suspected", revision="2", supersedes=late_parent.observation_id)
+    journal = tmp_path / "rhythm.jsonl"
+    journal.write_text("\n".join(json.dumps(asdict(item)) for item in (child, early, late_parent)), encoding="utf-8")
+    assert main(["--db", str(path), "af-subscribe", *scope_args, "--profile", str(config)]) == 0
+    assert json.loads(capsys.readouterr().out)["subscribed"]
+    submit = ["--db", str(path), "rhythm-submit", *scope_args, str(journal)]
+    assert main(submit) == 0 and json.loads(capsys.readouterr().out)["pending"] == 3
+    with StateStore(path) as store:
+        load(store, 2)
+    work = ["--db", str(path), "af-worker", *scope_args]
+    assert main([*work, "--step-limit", "1"]) == 0
+    first = json.loads(capsys.readouterr().out)
+    assert first["aggregation_steps"] == 1 and first["rhythm_committed"] == 3 and first["work_pending"]
+    with StateStore(path) as store:
+        job, = AFWorkerRepository(store).jobs(SCOPE)
+        assert job["phase"] == "downstream" and job["watermark"] == windows[0].end
+        assert job["requested_seq"] == 5
+        assert job["pending_event_start"] == windows[0].start
+    assert main(work) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["aggregation_steps"] == 1 and result["downstream_steps"] == 2 and not result["work_pending"]
+    assert main(submit) == 0 and json.loads(capsys.readouterr().out)["submitted"] == 0
+    assert main(work) == 0 and json.loads(capsys.readouterr().out)["episode_versions_written"] == 0
+    with StateStore(path) as store:
+        event, = events(store)
+        assert event["status"] == "active" and event["event_version"] == 2
+        assert store.db.execute("SELECT count(*) FROM af_lifecycle_outbox").fetchone()[0] == 2
+        assert store.db.execute("SELECT count(*) FROM rule_proposal_versions").fetchone()[0] == 1
+        job, = AFWorkerRepository(store).jobs(SCOPE)
+        assert job["requested_seq"] == job["processed_seq"] and job["phase"] == "idle"
+
+
+def test_worker_rolls_back_aggregate_failure_and_recovers_downstream_failure(tmp_path, monkeypatch):
+    path = tmp_path / "recover.sqlite3"
+    with StateStore(path) as store:
+        windows = load(store, 2)
+        af_worker.subscribe_af(store, SCOPE, PROFILE, load_rule_set())
+        with store.transaction(write=True):
+            inbox = RhythmIngress(store)
+            for window in windows:
+                inbox.submit(SCOPE, observation(window, "AF_suspected"))
+            inbox.drain(SCOPE)
+
+        def fail(*_args, **_kwargs):
+            raise RuntimeError("simulated worker failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(AFWorkerRepository, "begin_downstream", fail)
+            with pytest.raises(RuntimeError, match="simulated worker failure"):
+                af_worker.drain_af_work(store, SCOPE, window_limit=10)
+        assert events(store) == []
+        assert store.db.execute("SELECT count(*) FROM af_assessments").fetchone()[0] == 0
+        job, = AFWorkerRepository(store).jobs(SCOPE)
+        assert job["phase"] == "aggregate" and job["failed_attempts"] == 1
+
+        with monkeypatch.context() as patch:
+            patch.setattr(af_worker, "project_pending", fail)
+            with pytest.raises(RuntimeError, match="simulated worker failure"):
+                af_worker.drain_af_work(store, SCOPE, window_limit=10)
+        committed, = events(store)
+        job, = AFWorkerRepository(store).jobs(SCOPE)
+        assert committed["status"] == "active" and job["phase"] == "downstream"
+        assert job["failed_attempts"] == 1
+
+    with StateStore(path) as store:
+        recovered = af_worker.drain_af_work(store, SCOPE, window_limit=10)
+        assert recovered["downstream_steps"] == 1 and recovered["aggregation_steps"] == 0
+        assert events(store) == [committed]
+        assert store.db.execute("SELECT count(*) FROM rule_proposal_versions").fetchone()[0] == 1
+
+
+def test_worker_reconsiders_guarded_observation_when_raw_watermark_advances(tmp_path):
+    with StateStore(tmp_path / "raw-release.sqlite3") as store:
+        windows = load(store, 2)
+        af_worker.subscribe_af(store, SCOPE, PROFILE, load_rule_set())
+        guarded = replace(observation(windows[1], "AF_suspected"),
+                          required_input_end_sample=windows[1].sample_end + 125)
+        with store.transaction(write=True):
+            inbox = RhythmIngress(store)
+            inbox.submit(SCOPE, observation(windows[0], "AF_suspected"))
+            inbox.submit(SCOPE, guarded)
+        af_worker.drain_af_work(store, SCOPE)
+        assert all(event["status"] != "active" for event in events(store))
+        release = shift(windows[-1].end, 1)
+        with store.transaction(write=True):
+            store.record_release(SCOPE, windows[-1].record_id, release, now())
+        advanced = af_worker.drain_af_work(store, SCOPE)
+        assert advanced["aggregation_steps"] == 1 and not advanced["work_pending"]
+        episode, = events(store)
+        assert episode["status"] == "active" and episode["decision_watermark"] == release
+
+
+def test_rhythm_ingress_quarantines_wrong_scope_and_rejects_cycles(tmp_path):
+    with StateStore(tmp_path / "rhythm-inbox.sqlite3") as store:
+        window, = load(store, 1)
+        inbox = RhythmIngress(store)
+        with store.transaction(write=True):
+            wrong = ("another-patient", SCOPE[1])
+            outsider = replace(observation(window, "AF_suspected"), observation_id="wrong-patient")
+            inbox.submit(wrong, outsider)
+            assert inbox.drain(wrong) == {"committed": 0, "conflicts": 1}
+            assert inbox.conflicts(wrong)[0]["observation_id"] == "wrong-patient"
+            prior = replace(observation(window, "AF_suspected"), observation_id="cycle-a", supersedes="cycle-b")
+            inbox.submit(SCOPE, prior)
+            with pytest.raises(ValueError, match="contain a cycle"):
+                inbox.submit(SCOPE, replace(prior, observation_id="cycle-b", supersedes="cycle-a"))
+            assert inbox.drain(SCOPE) == {"committed": 0, "conflicts": 0}
+            assert inbox.counts(SCOPE)["pending"] == 1

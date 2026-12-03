@@ -25,7 +25,7 @@
 | [状态 Repository](../md/V1_State_Repository_Design.md) §13–25 | repositories 集中 SQL。证据、快照、事件版本、两类检查点和 Outbox 保留事务边界，支持记录和重建两种 As-of。 | 用真实长程回放补全迁移、故障恢复和性能验收。 |
 | [事件检测](../md/V1_Event_Detection_Design.md) §7–13、§17–21 | proactive/event_detector 按窗口评估，区分候选、阴性、歧义、无法评价和失败。HR/RR 不能独立触发 AF。 | 仍需验证真实节律模型与质量分层覆盖率。 |
 | [事件聚合](../md/V1_Event_Aggregator_Design.md) §13–21、§37–52 | proactive/event_aggregator 管理候选关联、缺口、支持区间、稳定 ID、Merge/Split。 | 默认保守不跨未知缺口。高级桥接及阴性分隔阈值待验证。 |
-| [事件生命周期](../md/V1_Event_Lifecycle_Design.md) §7–9、§24、§58–65 | proactive/event_lifecycle 按证据判断状态，Repository 原子提交版本、转换记录和生命周期 Outbox。 | 尚无逐窗异步消费与完整乱序处理。批量 AF 回放的完成时间不能作为实时检测延迟。 |
+| [事件生命周期](../md/V1_Event_Lifecycle_Design.md) §7–9、§24、§58–65 | proactive/event_lifecycle 按证据判断状态，Repository 原子提交版本、转换记录和生命周期 Outbox。 | 支持独立逐窗 Worker、节律输入乱序暂存和事务恢复。波形离线回放继续按逻辑样本顺序，真实采集的波形重排缓冲留待后续。批量 AF 回放的完成时间不能作为实时检测延迟。 |
 | [规则引擎](../md/V1_Rule_Engine_Design.md) §5、§8–14、§16–19 | proactive/rule_engine 和 rules 实现版本化默认生命周期规则、受限 AST、三值逻辑、证据绑定、触发去重及待处理提议取消。 | 支持内部 AlertRequest 和审阅提议执行。复发、重复低质量和趋势规则默认关闭。定时触发与复杂时间操作符待补。 |
 
 ## 关键契约与入口
@@ -106,3 +106,13 @@
 - AF 回放提交覆盖水位后即触发投影，即使没有阳性事件。Snapshot 固定覆盖证据、Episode 版本及其可用时间。告警摘要也从已提交 AlertRecord 版本生成，包含活动告警数量、当前处理状态和来源事件。
 
 - 查询患者范围使用 python -m agent.cli patient-summary --patient ID --context A --context B。返回所选上下文实际提交的状态和版本，可指定事件截点及可用时间。不同上下文的 AF 负担和事件时间轴各自保留。
+
+- Hong 用实验提交 d179552 从既有真实 IRIDIA-AF 回放库复制出实验库。副本由 SQLite Schema 8 升到 9，13 个源窗口全部保留。实际分类证据得到 65 秒可判断节律、0 秒已确认 AF 支持，覆盖率 92.20%，状态为 partial。监测上下文查询和患者级查询返回同一负担记录。结果见 /data/1shared/gaojiajun/ECG_Agent/experiments/v1-state-burden-d179552-2VuGcq。
+
+
+## AF 逐窗 Worker
+
+- `af-subscribe --patient ID --stream ID --profile FILE` 注册一个版本化 AF Profile，可用 `--rule-profile` 固定其规则。随后提交的 ECG 窗口、节律证据和原始样本水位通过 SQLite 输入队列触发工作。已有数据库注册时也会触发现有窗口的处理。
+- `af-worker --patient ID --stream ID` 执行已订阅的工作，默认每轮聚合推进一个完整窗口。可用 `--window-limit` 批量推进，用 `--follow` 在独立进程中持续消费。通过 `af-jobs` 查看事件时间范围、输入序号、重试失败与处理阶段。
+- `rhythm-submit --patient ID --stream ID FILE.jsonl` 把上游 RhythmObservation 暂存到数据库。窗口或修订前序尚未提交时保留待处理，依赖到齐后按版本链应用。重复投递幂等，冲突保留原因，依赖成环会报告错误。
+- 聚合及其检查点、Episode 版本与下游交接在同一事务保存。状态投影、规则和内部告警从已提交结果恢复，并以交接代数核对处理完成，避免并行消费者误确认新工作。离线 `af-replay` 仍可用于显式水位回放和最终删失。

@@ -17,92 +17,98 @@ from .temporal_cells import CELL_SECONDS, aggregation_row, rebuild_cells
 
 def replay_af(store, scope, profile, *, until=None, complete=False, observations=()):
     with store.transaction(write=True):
-        imported = sum(import_observation(store, scope, item) for item in observations)
-        repository = AFRepository(store)
-        final = store.latest(scope)
-        if final is None:
-            raise ValueError("AF replay requires committed ECG windows")
-        state = repository.bind_profile(scope, profile)
-        release = store.replay_release(scope, final["record"])
-        ceiling = max(final["end"], release["event_time"]) if release else final["end"]
-        watermark = until or ceiling
-        if state["complete"] and until is None and final["end"] <= state["watermark"]:
-            # A migrated completed replay retains its recorded endpoint.
-            watermark = state["watermark"]
-        if watermark > ceiling:
-            raise ValueError("AF decision watermark exceeds released ECG evidence")
-        if complete and not state["complete"] and watermark != ceiling:
-            raise ValueError("the final ECG release watermark is required to end this replay")
-        latest = store.latest(scope, watermark)
-        if latest is None:
-            raise ValueError("AF replay requires committed ECG windows at the requested watermark")
-        if state["watermark"] and watermark < state["watermark"]:
-            raise ValueError("AF replay watermark cannot move backwards")
-        if state["complete"] and watermark != state["watermark"]:
-            raise ValueError("a completed AF replay may be revised only at its final watermark")
-        complete = complete or bool(state["complete"])
-        settings = store.monitoring_profile(scope)
-        stride = settings.get("stride_seconds") or settings["window_seconds"]
-        if profile.temporal_cells and (stride != CELL_SECONDS or settings["window_seconds"] != 2 * CELL_SECONDS):
-            raise ValueError("AF temporal cells require 10-second windows and a five-second stride")
-        checkpoint = repository.processing_checkpoint(scope, profile.key)
-        cutoff = repository.rhythm_change_seq()
-        dirty = []
-        for row in repository.windows_needing_assessment(scope, watermark, cutoff, checkpoint):
-            window = json.loads(row["body"])
-            window_id = window["window_id"]
-            current = [RhythmObservation(**item) for item in repository.effective_rhythm(window_id, watermark)]
-            result = assess(window, current, profile)
-            if repository.append_assessment(profile.key, result):
-                dirty.append(window["end"])
-        report = {"imported_observations": imported, "updated_assessments": len(dirty),
-                  "episode_versions_written": 0, "decision_watermark": watermark, "aggregated_windows": 0}
-        aggregation_dirty = dirty
-        if profile.temporal_cells:
-            aggregation_dirty = rebuild_cells(repository, scope, profile, watermark, dirty)
-            report["updated_temporal_cells"] = len(aggregation_dirty)
-            report["aggregated_cells"] = 0
-        indexed = repository.boundary_before(scope, profile.key, "~") is not None
-        if indexed and checkpoint and not aggregation_dirty and watermark == checkpoint["event_watermark"] and complete == checkpoint["complete"]:
-            count = checkpoint["episode_count"]
-            repository.save_processing_checkpoint(scope, profile.key, latest["id"], cutoff, watermark, complete, count)
-            return dict(report, episode_count=count)
+        return apply_af_replay(store, scope, profile, until=until, complete=complete, observations=observations)
 
-        if not checkpoint or watermark != checkpoint["event_watermark"] or complete != checkpoint["complete"]:
-            aggregation_dirty.append(latest["end"])
-        pending = []
-        anchor = json.loads(latest["body"])
-        for left, right, drafts, boundaries, visited in aggregate_ranges(
-            repository, scope, profile.key, watermark, complete, sorted(set(aggregation_dirty)), stride, indexed,
-            **({"cells": profile.temporal_cells} if profile.temporal_cells else {}),
-        ):
-            episodes = evaluate_drafts(drafts, profile, watermark=watermark, complete=complete)
-            heads = repository.episode_heads(scope, profile.key, left, right)
-            pending.extend(write_episode_versions(repository, scope, profile, watermark, anchor, episodes, heads))
-            repository.replace_boundaries(scope, profile.key, left, right, boundaries)
-            if profile.temporal_cells:
-                report["aggregated_cells"] += visited
-            else:
-                report["aggregated_windows"] += visited
-        projection = ProjectionRepository(store)
-        target = max(pending, default=0)
-        if profile.af_burden is not None:
-            payload = {
-                "profile_key": profile.key, "profile_id": profile.profile_id, "profile_version": profile.version,
-                "policy": asdict(profile.af_burden), "decision_watermark": watermark,
-                "rhythm_change_seq": cutoff, "complete": complete,
-            }
-            seq, _ = projection.append(
-                dict(anchor, processed_at=now()), "af_coverage_update", payload,
-                identity=[profile.key, watermark, cutoff, complete],
-            )
-            target = max(target, seq)
-        if target:
-            projection.enqueue(scope, target)
-        repository.advance_profile(scope, profile, watermark, complete)
-        count = repository.episode_count(scope, profile.key)
+
+def apply_af_replay(store, scope, profile, *, until=None, complete=False, observations=()):
+    if not store.db.in_transaction:
+        raise RuntimeError("AF replay requires a write transaction")
+    imported = sum(import_observation(store, scope, item) for item in observations)
+    repository = AFRepository(store)
+    final = store.latest(scope)
+    if final is None:
+        raise ValueError("AF replay requires committed ECG windows")
+    state = repository.bind_profile(scope, profile)
+    release = store.replay_release(scope, final["record"])
+    ceiling = max(final["end"], release["event_time"]) if release else final["end"]
+    watermark = until or ceiling
+    if state["complete"] and until is None and final["end"] <= state["watermark"]:
+        # A migrated completed replay retains its recorded endpoint.
+        watermark = state["watermark"]
+    if watermark > ceiling:
+        raise ValueError("AF decision watermark exceeds released ECG evidence")
+    if complete and not state["complete"] and watermark != ceiling:
+        raise ValueError("the final ECG release watermark is required to end this replay")
+    latest = store.latest(scope, watermark)
+    if latest is None:
+        raise ValueError("AF replay requires committed ECG windows at the requested watermark")
+    if state["watermark"] and watermark < state["watermark"]:
+        raise ValueError("AF replay watermark cannot move backwards")
+    if state["complete"] and watermark != state["watermark"]:
+        raise ValueError("a completed AF replay may be revised only at its final watermark")
+    complete = complete or bool(state["complete"])
+    settings = store.monitoring_profile(scope)
+    stride = settings.get("stride_seconds") or settings["window_seconds"]
+    if profile.temporal_cells and (stride != CELL_SECONDS or settings["window_seconds"] != 2 * CELL_SECONDS):
+        raise ValueError("AF temporal cells require 10-second windows and a five-second stride")
+    checkpoint = repository.processing_checkpoint(scope, profile.key)
+    cutoff = repository.rhythm_change_seq()
+    dirty = []
+    for row in repository.windows_needing_assessment(scope, watermark, cutoff, checkpoint):
+        window = json.loads(row["body"])
+        window_id = window["window_id"]
+        current = [RhythmObservation(**item) for item in repository.effective_rhythm(window_id, watermark)]
+        result = assess(window, current, profile)
+        if repository.append_assessment(profile.key, result):
+            dirty.append(window["end"])
+    report = {"imported_observations": imported, "updated_assessments": len(dirty),
+              "episode_versions_written": 0, "decision_watermark": watermark, "aggregated_windows": 0}
+    aggregation_dirty = dirty
+    if profile.temporal_cells:
+        aggregation_dirty = rebuild_cells(repository, scope, profile, watermark, dirty)
+        report["updated_temporal_cells"] = len(aggregation_dirty)
+        report["aggregated_cells"] = 0
+    indexed = repository.boundary_before(scope, profile.key, "~") is not None
+    if indexed and checkpoint and not aggregation_dirty and watermark == checkpoint["event_watermark"] and complete == checkpoint["complete"]:
+        count = checkpoint["episode_count"]
         repository.save_processing_checkpoint(scope, profile.key, latest["id"], cutoff, watermark, complete, count)
-        return dict(report, episode_versions_written=len(pending), episode_count=count)
+        return dict(report, episode_count=count)
+
+    if not checkpoint or watermark != checkpoint["event_watermark"] or complete != checkpoint["complete"]:
+        aggregation_dirty.append(latest["end"])
+    pending = []
+    anchor = json.loads(latest["body"])
+    for left, right, drafts, boundaries, visited in aggregate_ranges(
+        repository, scope, profile.key, watermark, complete, sorted(set(aggregation_dirty)), stride, indexed,
+        **({"cells": profile.temporal_cells} if profile.temporal_cells else {}),
+    ):
+        episodes = evaluate_drafts(drafts, profile, watermark=watermark, complete=complete)
+        heads = repository.episode_heads(scope, profile.key, left, right)
+        pending.extend(write_episode_versions(repository, scope, profile, watermark, anchor, episodes, heads))
+        repository.replace_boundaries(scope, profile.key, left, right, boundaries)
+        if profile.temporal_cells:
+            report["aggregated_cells"] += visited
+        else:
+            report["aggregated_windows"] += visited
+    projection = ProjectionRepository(store)
+    target = max(pending, default=0)
+    if profile.af_burden is not None:
+        payload = {
+            "profile_key": profile.key, "profile_id": profile.profile_id, "profile_version": profile.version,
+            "policy": asdict(profile.af_burden), "decision_watermark": watermark,
+            "rhythm_change_seq": cutoff, "complete": complete,
+        }
+        seq, _ = projection.append(
+            dict(anchor, processed_at=now()), "af_coverage_update", payload,
+            identity=[profile.key, watermark, cutoff, complete],
+        )
+        target = max(target, seq)
+    if target:
+        projection.enqueue(scope, target)
+    repository.advance_profile(scope, profile, watermark, complete)
+    count = repository.episode_count(scope, profile.key)
+    repository.save_processing_checkpoint(scope, profile.key, latest["id"], cutoff, watermark, complete, count)
+    return dict(report, episode_versions_written=len(pending), episode_count=count)
 
 
 def aggregate_ranges(repository, scope, key, watermark, complete, dirty, stride, indexed, *, cells=None):

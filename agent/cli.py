@@ -5,19 +5,22 @@ import json
 from pathlib import Path
 import sqlite3
 import sys
+from time import sleep
 
 from .alerts.lifecycle import AlertLifecycle
 from .core import TASK_PROFILES
 from .core.proposal_workflow import run_pending_proposals
 from .processing.observations import RhythmObservation
+from .proactive.af_worker import drain_af_work, subscribe_af
 from .proactive.event_detector import AFProfile
 from .proactive.event_pipeline import replay_af
 from .proactive.rule_engine import drain_rules
 from .proactive.rules.profile import load_rule_set
 from .reactive.pipeline import query_state
 from .repositories.af_repository import AFRepository
-from .repositories.migrations import MigrationError
+from .repositories.af_worker_repository import AFWorkerRepository
 from .repositories.projection_repository import ProjectionRepository
+from .repositories.rhythm_ingress_repository import RhythmIngress
 from .repositories.sqlite_state_repository import StateStore
 from .schema import encode, now, timestamp
 from .state.patient_projection import patient_summary
@@ -74,6 +77,24 @@ def parser():
     project.add_argument("--backfill", action="store_true", help="index evidence for databases created before projections")
     backup = commands.add_parser("backup", help="create a checked SQLite backup at a new path")
     backup.add_argument("destination")
+    subscribe = commands.add_parser("af-subscribe", help="bind a durable AF and rule profile to a monitoring context")
+    subscribe.add_argument("--patient", required=True)
+    subscribe.add_argument("--stream", required=True)
+    subscribe.add_argument("--profile", required=True, type=Path)
+    subscribe.add_argument("--rule-profile")
+    worker = commands.add_parser("af-worker", help="process subscribed AF windows and downstream state and rules")
+    worker.add_argument("--patient", required=True)
+    worker.add_argument("--stream", required=True)
+    worker.add_argument("--window-limit", type=int, default=1, help="maximum new windows per aggregation transaction")
+    worker.add_argument("--step-limit", type=int, default=200)
+    worker.add_argument("--follow", action="store_true")
+    jobs = commands.add_parser("af-jobs", help="show AF worker phases and pending input ranges")
+    jobs.add_argument("--patient", required=True)
+    jobs.add_argument("--stream", required=True)
+    submit = commands.add_parser("rhythm-submit", help="buffer scoped rhythm observations from JSONL")
+    submit.add_argument("--patient", required=True)
+    submit.add_argument("--stream", required=True)
+    submit.add_argument("path", type=Path)
     af = commands.add_parser("af-replay", help="assess and aggregate committed rhythm evidence")
     af.add_argument("--patient", required=True)
     af.add_argument("--stream", required=True)
@@ -108,6 +129,12 @@ def parser():
     alert.add_argument("--reason", required=True)
     alert.add_argument("status", choices=("acknowledged", "resolved", "dismissed", "retracted"))
     return root
+
+
+def rhythm_rows(file):
+    for line in file:
+        if line.strip():
+            yield RhythmObservation(**json.loads(line))
 
 
 def main(argv=None):
@@ -149,6 +176,33 @@ def main(argv=None):
                 if created:
                     result["alerts_created"] = created
                 project_pending(store, scope)
+            elif args.command == "af-subscribe":
+                scope = args.patient, args.stream
+                profile = AFProfile(**json.loads(args.profile.read_text(encoding="utf-8-sig")))
+                subscribed = subscribe_af(store, scope, profile, load_rule_set(args.rule_profile))
+                result = {"subscribed": subscribed, "profile_key": profile.key}
+            elif args.command == "af-worker":
+                scope = args.patient, args.stream
+                while True:
+                    result = drain_af_work(store, scope, window_limit=args.window_limit, step_limit=args.step_limit)
+                    if not args.follow:
+                        break
+                    if any(result[key] for key in ("aggregation_steps", "downstream_steps", "rhythm_committed", "rhythm_conflicts")):
+                        print(encode(result), flush=True)
+                    if not result["work_pending"]:
+                        sleep(1)
+            elif args.command == "af-jobs":
+                scope = args.patient, args.stream
+                ingress = RhythmIngress(store)
+                result = {"jobs": AFWorkerRepository(store).jobs(scope), "rhythm_ingress": ingress.counts(scope),
+                          "recent_rhythm_conflicts": ingress.conflicts(scope)}
+            elif args.command == "rhythm-submit":
+                scope = args.patient, args.stream
+                ingress = RhythmIngress(store)
+                with args.path.open(encoding="utf-8-sig") as file, store.transaction(write=True):
+                    submitted = sum(ingress.submit(scope, item) for item in rhythm_rows(file))
+                    resolved = ingress.drain(scope)
+                result = {"submitted": submitted, **resolved, "pending": ingress.counts(scope)["pending"]}
             elif args.command == "af-cells":
                 result = AFRepository(store).temporal_cells_as_of(
                     (args.patient, args.stream), args.profile_id, args.profile_version,
@@ -161,8 +215,7 @@ def main(argv=None):
                 if args.observations:
                     with Path(args.observations).open(encoding="utf-8-sig") as file:
                         result = replay_af(store, scope, profile, until=args.until, complete=args.complete,
-                                           observations=(RhythmObservation(**json.loads(line))
-                                                         for line in file if line.strip()))
+                                           observations=rhythm_rows(file))
                 else:
                     result = replay_af(store, scope, profile, until=args.until, complete=args.complete)
                 project_pending(store, scope)
@@ -177,7 +230,7 @@ def main(argv=None):
         return 0
     except KeyboardInterrupt:
         return 130
-    except (ValueError, TypeError, OSError, sqlite3.Error, MigrationError) as exc:
+    except (ValueError, TypeError, OSError, sqlite3.Error, RuntimeError) as exc:
         print(f"ecg-agent: {exc}", file=sys.stderr)
         return 1
 

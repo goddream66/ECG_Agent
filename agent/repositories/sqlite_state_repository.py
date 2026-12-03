@@ -14,9 +14,11 @@ from .migrations import Migration, migrate
 from .migrations.alert_records import SQL as ALERT_RECORD_DDL
 from .migrations.af_aggregation_ranges import SQL as AF_AGGREGATION_DDL
 from .migrations.af_projection import SQL as AF_PROJECTION_DDL
+from .migrations.af_worker_jobs import SQL as AF_WORKER_DDL
 from .migrations.af_temporal_cells import SQL as AF_CELL_DDL
 from .migrations.af_checkpoints import SQL as AF_CHECKPOINT_DDL
 from .migrations.operational_events import SQL as OPERATIONAL_EVENT_DDL
+from .migrations.rhythm_ingress import SQL as RHYTHM_INGRESS_DDL
 from .migrations.replay_releases import SQL as REPLAY_RELEASE_DDL
 from .migrations.task_lifecycle import SQL as TASK_LIFECYCLE_DDL
 
@@ -96,6 +98,8 @@ class StateStore:
                 Migration(7, "replay-source-releases", (REPLAY_RELEASE_DDL,)),
                 Migration(8, "af-temporal-cells", (AF_CELL_DDL,)),
                 Migration(9, "af-state-evidence-indexes", (AF_PROJECTION_DDL,)),
+                Migration(10, "af-worker-jobs", (AF_WORKER_DDL,)),
+                Migration(11, "rhythm-ingress", (RHYTHM_INGRESS_DDL,)),
             ))
         except BaseException:
             self.db.close()
@@ -310,6 +314,12 @@ class StateStore:
         self.db.execute("INSERT OR IGNORE INTO replay_source_releases VALUES (?,?,?,?,?)", (
             *scope, record, event_time, available_at,
         ))
+
+    def window_ends(self, scope, after, cutoff, limit):
+        return [row["end"] for row in self.db.execute(
+            "SELECT end FROM windows WHERE patient=? AND stream=? AND end>? AND end<=? ORDER BY end LIMIT ?",
+            (*scope, after, cutoff, limit),
+        )]
 
     def replay_release(self, scope, record, available_by="~"):
         return self.db.execute(
