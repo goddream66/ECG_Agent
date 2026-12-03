@@ -7,7 +7,7 @@ import pytest
 import wfdb
 
 from agent.evaluation.native_measurements import main as native_measurements_main
-from agent.evaluation.noise_holter import main as noise_holter_main
+from agent.evaluation.noise_holter import main as noise_holter_main, record_paths
 
 from agent.cli import main
 from agent.core import Task, run_task
@@ -267,3 +267,19 @@ def test_noise_holter_scores_each_published_lead_and_keeps_short_strips_in_inven
     assert noise_holter_main(["--data", str(segments), "--records", str(roster), "--output", str(report5),
                              "--window-seconds", "5", "--lead", "A"]) == 0
     assert json.loads(report5.read_text(encoding="utf-8"))["by_reference_class"]["N1"]["lead_windows"] == 1
+
+def test_noise_roster_accounts_for_unpublished_segments_but_requires_checksummed_files(tmp_path):
+    records = tmp_path / "RECORDS"
+    records.write_text("segments/001-001\nsegments/001-002\n", encoding="utf-8")
+    (tmp_path / "001-001.hea").touch()
+    sums = tmp_path / "SHA256SUMS.txt"
+    sums.write_text("a" * 64 + " wfdb_files/001-001.hea\n", encoding="utf-8")
+    paths, missing = record_paths(tmp_path, records, sums)
+    assert paths == [tmp_path / "001-001"]
+    assert missing == ["001-002"]
+    with pytest.raises(ValueError, match="headers are missing"):
+        record_paths(tmp_path, records)
+    with sums.open("a", encoding="utf-8") as file:
+        file.write("a" * 64 + " wfdb_files/001-002.dat\n")
+    with pytest.raises(ValueError, match="checksummed Noise Holter records are missing"):
+        record_paths(tmp_path, records, sums)

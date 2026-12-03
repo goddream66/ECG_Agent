@@ -30,7 +30,7 @@ def reference_label(comments):
     return match.groups()
 
 
-def record_paths(data, records):
+def record_paths(data, records, checksums=None):
     identities = [Path(entry.strip()).name for entry in records.read_text(encoding="utf-8-sig").splitlines()
                   if entry.strip()]
     if not identities or len(identities) != len(set(identities)) or any(
@@ -46,8 +46,18 @@ def record_paths(data, records):
         paths[header.stem] = header.with_suffix("")
     missing = wanted - paths.keys()
     if missing:
-        raise ValueError(f"{len(missing)} Noise Holter headers are missing, e.g. {min(missing)}")
-    return [paths[identity] for identity in identities]
+        if checksums is None:
+            raise ValueError(f"{len(missing)} Noise Holter headers are missing, e.g. {min(missing)}")
+        published = set()
+        for line in checksums.read_text(encoding="utf-8-sig").splitlines():
+            digest, path = line.split(maxsplit=1)
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+                raise ValueError("invalid Noise Holter checksum manifest")
+            published.add(Path(path.lstrip("*")).name)
+        incomplete = {identity for identity in missing if {identity + ".hea", identity + ".dat"} & published}
+        if incomplete:
+            raise ValueError(f"{len(incomplete)} checksummed Noise Holter records are missing, e.g. {min(incomplete)}")
+    return [paths[identity] for identity in identities if identity in paths], sorted(missing)
 
 
 def score_strip(path, window_seconds, stride_seconds, lead):
@@ -133,19 +143,27 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, required=True, help="directory containing the published WFDB files")
     parser.add_argument("--records", type=Path, required=True, help="published Noise Holter RECORDS roster")
+    parser.add_argument("--published-checksums", type=Path, help="account for roster entries unpublished in the checksum manifest")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--lead", help="evaluate only this published lead name (otherwise evaluate each lead separately)")
     parser.add_argument("--window-seconds", type=int, choices=(5, 10), default=10)
     args = parser.parse_args(argv)
     try:
         records_hash = sha256(args.records)
-        paths = record_paths(args.data, args.records)
+        checksums_hash = sha256(args.published_checksums) if args.published_checksums else None
+        paths, unavailable = record_paths(args.data, args.records, args.published_checksums)
+        if not paths:
+            raise ValueError("no published Noise Holter segments are available")
         strips = [score_strip(path, args.window_seconds, 5, args.lead) for path in paths]
-        if sha256(args.records) != records_hash:
-            raise ValueError("Noise Holter roster changed during evaluation")
+        if sha256(args.records) != records_hash or (
+            args.published_checksums and sha256(args.published_checksums) != checksums_hash
+        ):
+            raise ValueError("Noise Holter roster or checksum manifest changed during evaluation")
         report = {
             "schema_version": "1.0", "dataset_version": "1.0.0", "dataset_name": "Noise Holter",
-            "records_sha256": records_hash, "listed_segments": len(paths), "analyzer_version": ANALYZER_VERSION,
+            "records_sha256": records_hash, "published_checksums_sha256": checksums_hash,
+            "listed_segments": len(paths) + len(unavailable), "available_segments": len(paths),
+            "unpublished_roster_entries": unavailable, "analyzer_version": ANALYZER_VERSION,
             "window_seconds": args.window_seconds, "stride_seconds": 5, "lead_filter": args.lead,
             "reference_scope": "published_expert_strip_quality_per_published_lead",
             "evaluation_unit": "lead_window", "prediction_semantics": "raw_gate_and_native_measurement_eligibility",
