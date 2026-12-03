@@ -41,7 +41,7 @@ def alert_rates(counts):
             "af_condition_coverage": ratio(counts["condition_covered_af_episodes"], episodes),
             "alert_false_positive_rate": ratio(unmatched, counts["gt_non_af_windows"]),
             "alert_false_negative_rate": ratio(missed, episodes),
-            "unmatched_af_alerts_per_hour": ratio(unmatched * 3600, counts["known_gt_monitoring_seconds"]),
+            "unmatched_af_alerts_per_hour": ratio(unmatched, counts["known_gt_monitoring_seconds"] / 3600),
             "runtime_confirmation_coverage": ratio(counts["confirmed_by_runtime_af_episodes"], episodes),
         },
     }

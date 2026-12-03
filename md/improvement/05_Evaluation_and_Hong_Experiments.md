@@ -35,7 +35,7 @@
 
 **评分单位与模型运行条件。** ECG_Agent 的内部输入仍为 10 秒窗、5 秒步长。评分取同一记录网格上不重叠的 10 秒窗，非网格边界的实际告警归入其发布水位所属的左开右闭评分桶。根据独立原始可观测区间和 IRIDIA 已审核 AF 标注赋值。评分窗不可完整观测、触及不确定标注或 AF 与非 AF 时长打平时标为 Unknown。使用冻结模型或 RR 的有效阳性作为确认输入，另报实际 Episode 确认覆盖率，以区分表 8 的条件覆盖与运行时确认。完整跨框架比较还需要运行相同队列，统一参考标签来源与通知投递层。
 
-要比较两种生产聚合策略，在同一份冻结协议和记录上分别运行 `af_latency --monitoring-workflow --aggregation window_support` 和 `af_latency --monitoring-workflow --aggregation temporal_cell`。随后用 `python -m agent.evaluation.af_monitoring --window-support-report ... --temporal-cell-report ... --output ...` 汇总。重复传入同组参数可合并多条记录。汇总校验两组的记录、区间、参考网格、生产者与回放协议。完整事件的一对一 IoU、F1 和碎片统计用于发作边界诊断。 [汇总入口](../../agent/evaluation/af_monitoring.py) · [事件评分](../../agent/evaluation/event_metrics.py)
+要比较两种生产聚合策略，在同一份冻结协议和记录上分别运行 `af_latency --monitoring-workflow --aggregation window_support` 和 `af_latency --monitoring-workflow --aggregation temporal_cell`。可用 `--replay-start-seconds` 和 `--replay-seconds` 预设两组试跑的相同片段。随后用 `python -m agent.evaluation.af_monitoring --window-support-report ... --temporal-cell-report ... --output ...` 汇总。重复传入同组参数可合并多条记录。汇总校验两组的记录、区间、参考网格、生产者与回放协议。完整事件的一对一 IoU、F1 和碎片统计用于发作边界诊断。 [汇总入口](../../agent/evaluation/af_monitoring.py) · [事件评分](../../agent/evaluation/event_metrics.py)
 
 ## 4. 实验 E2：持久化与主动监测
 

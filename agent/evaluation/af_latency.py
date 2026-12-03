@@ -330,6 +330,11 @@ def run(args):
     stop = record.parts[-1].end
     if policy["visible_seconds"] is not None:
         stop = min(stop, policy["visible_seconds"] * iridia.FS)
+    replay_start = getattr(args, "replay_start_seconds", None)
+    if replay_start is not None:
+        if not start <= replay_start * iridia.FS < stop:
+            raise ValueError("replay-start-seconds must be inside the frozen range")
+        start = replay_start * iridia.FS
     replay_seconds = getattr(args, "replay_seconds", None)
     if replay_seconds is not None:
         if replay_seconds < ALERT_METRICS_PROTOCOL["window_seconds"]:
@@ -455,6 +460,7 @@ def main(argv=None):
     parser.add_argument("--screening", choices=("ecgfounder", "rr", "fusion"), default="ecgfounder",
                         help="select the frozen model, independent RR evidence, or shadow OR fusion")
     parser.add_argument("--rr-profile", type=Path)
+    parser.add_argument("--replay-start-seconds", type=int, help="start later within the frozen range for a matched pilot")
     parser.add_argument("--replay-seconds", type=int, help="cap replay length for a matched pilot; never extends the frozen range")
     parser.add_argument("--aggregation", choices=("temporal_cell", "window_support"), default="temporal_cell",
                         help="select the event policy for the chronological replay")
