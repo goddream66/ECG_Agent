@@ -17,6 +17,7 @@ from agent.data.iridia_preprocessed import input_contract, open_preprocessed
 from agent.processing.ecgfounder_model import ECGFounderModelManifest
 from agent.processing.rr_rhythm import RRProfile
 from agent.streaming.rr_screening import commit_rr, commit_fusion, fusion_identity
+from agent.proactive.event_detector import assess
 from agent.proactive.event_pipeline import replay_af
 from agent.proactive.pipeline import ProactiveEngine
 from agent.repositories.af_repository import AFRepository, latest_episodes
@@ -26,7 +27,8 @@ from agent.streaming.replay_engine import bind_iridia_source
 from agent.streaming.rhythm_replay import advance_iridia_rhythm
 from agent.streaming.window_processor import iridia_windows
 from agent.training.iridia_examples import load_assignments
-from .af_benchmark import ORIGIN, load_frozen, make_profile, seconds_intervals
+from .af_alert_metrics import PROTOCOL as ALERT_METRICS_PROTOCOL, iridia_alert_windows, score_alert_windows
+from .af_benchmark import ORIGIN, load_frozen, make_profile, seconds_intervals, window_support_profile
 from .af_monitoring import commit_outputs, distribution, evaluation_rules, summarize_monitoring
 from .af_screening_comparison import committed_windows, compare_screening
 from .capture_af import benchmark_mask, reference_support, sources, start_runner
@@ -152,7 +154,8 @@ def replay_record(store, trace, record, runner, profile, *, since, final, speed,
 
     def record_action(stage, replay_seconds, **fields):
         row = {"stage": stage, "replay_seconds": replay_seconds,
-               "event_equivalent_seconds": clock.event_seconds(replay_seconds), **fields}
+               "event_equivalent_seconds": clock.event_seconds(replay_seconds),
+               "released_until_sample": sample, **fields}
         actions.append(row)
         log({"type": "monitoring_action", **row})
 
@@ -163,9 +166,11 @@ def replay_record(store, trace, record, runner, profile, *, since, final, speed,
         if reason:
             screening_reasons[reason] += 1
         window = json.loads(store.window(observation.window_id)["body"])
+        status = assess(window, (observation,), profile)["status"] if monitoring_rules else None
         screening_rows.append({
             "sample_start": window["sample_start"], "score": observation.score, "label": observation.label,
             "raw_quality": window["measurement"].get("raw_quality_status", window["measurement"]["quality"]),
+            "monitoring_positive": {"candidate": True, "not_candidate": False}.get(status),
         })
         positive = (observation.label == "AF_suspected" if profile.mode == "label" else
                     observation.score is not None and observation.score >= profile.score_threshold)
@@ -325,6 +330,11 @@ def run(args):
     stop = record.parts[-1].end
     if policy["visible_seconds"] is not None:
         stop = min(stop, policy["visible_seconds"] * iridia.FS)
+    replay_seconds = getattr(args, "replay_seconds", None)
+    if replay_seconds is not None:
+        if replay_seconds < ALERT_METRICS_PROTOCOL["window_seconds"]:
+            raise ValueError("replay-seconds must be at least 10")
+        stop = min(stop, start + replay_seconds * iridia.FS)
     producer = runner.producer if runner is not None else rr_profile.producer("native")
     producer_version = runner.producer_version if runner is not None else rr_profile.version
     input_sha = stable_id(input_contract(model)) if args.preprocessed else None
@@ -339,6 +349,9 @@ def run(args):
                                                      selected["score_threshold"])
     profile = replace(make_profile(selected, label_mode=rr_profile is not None), profile_id="bounded-replay-latency",
                       producer=producer, producer_version=producer_version)
+    aggregation = getattr(args, "aggregation", "temporal_cell")
+    if aggregation == "window_support":
+        profile = window_support_profile(profile)
     rules = evaluation_rules() if args.monitoring_workflow else None
     args.output.mkdir()
     cache = open_preprocessed(args.preprocessed, record, model) if args.preprocessed else nullcontext()
@@ -375,6 +388,7 @@ def run(args):
         "split": args.split, "patient_id": record.patient_id, "record_id": record.record_id,
         "source_manifest_sha256": record.checksum, "model_runtime": runner.provenance if runner is not None else None,
         "screening": args.screening, "producer": producer, "producer_version": producer_version,
+        "aggregation": aggregation,
         "rr_profile_sha256": rr_profile.version if rr_profile else None,
         "rr_profile": asdict(rr_profile) if rr_profile else None,
         "window_metrics": summarize_windows(count_windows(
@@ -401,7 +415,23 @@ def run(args):
     if rules is None:
         result.update(boundary)
     else:
+        alert_windows, outside = iridia_alert_windows(
+            screening_rows, actions, references, mask,
+            since=max(start, iridia.CALIBRATION_SAMPLES), until=stop,
+            scope=(record.patient_id, record.record_id), mode=args.screening,
+        )
+        alert_log = args.output / "af-alert-windows.jsonl"
+        with alert_log.open("x", encoding="utf-8", newline="\n") as file:
+            file.write(encode({"record_type": "run_start", "settings": {"dataset": "IRIDIA-AF"}, "llm_enabled": False}) + "\n")
+            for window in alert_windows:
+                file.write(encode(window) + "\n")
+            file.write(encode({"record_type": "run_complete", "windows_written": len(alert_windows)}) + "\n")
         result.update({
+            "primary_alert_metrics": {"protocol": ALERT_METRICS_PROTOCOL, **score_alert_windows(alert_windows),
+                                      "reference_grid_sha256": stable_id(
+                                          [(item["offset_s"], item["truth_label"]) for item in alert_windows]
+                                      ),
+                                      "unattributed_actions": outside, "window_log_sha256": sha256(alert_log)},
             "monitoring_workflow": {
                 "rule_set_sha256": rules.content_hash, "alert_delivery_mode": "internal_only",
                 "evidence_reports_sha256": sha256(evidence_path),
@@ -425,6 +455,9 @@ def main(argv=None):
     parser.add_argument("--screening", choices=("ecgfounder", "rr", "fusion"), default="ecgfounder",
                         help="select the frozen model, independent RR evidence, or shadow OR fusion")
     parser.add_argument("--rr-profile", type=Path)
+    parser.add_argument("--replay-seconds", type=int, help="cap replay length for a matched pilot; never extends the frozen range")
+    parser.add_argument("--aggregation", choices=("temporal_cell", "window_support"), default="temporal_cell",
+                        help="select the event policy for the chronological replay")
     parser.add_argument("--compare-screening", action="store_true",
                         help="freeze committed RR, model and OR outputs and score on the same windows")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")

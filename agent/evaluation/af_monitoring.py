@@ -17,6 +17,7 @@ from agent.proactive.rules.profile import RuleSet, load_rule_set
 from agent.repositories.task_repository import TaskRepository
 from agent.schema import encode, stable_id
 from agent.trackers.health_state_tracker import project_pending
+from .af_alert_metrics import alert_rates
 from .cohort_metrics import ratio
 from .event_metrics import duration, intersection, normalize
 
@@ -168,10 +169,13 @@ def cohort_report(paths):
     coverage, alerts, reports = Counter(), Counter(), Counter()
     latencies = defaultdict(list)
     report_delays = []
+    primary_protocol = None
+    primary_counts, unattributed = Counter(), Counter()
     for path in paths:
         raw = path.read_bytes()
         source = json.loads(raw)
         report = source["monitoring_workflow"]
+        primary = source.get("primary_alert_metrics")
         identity = source["record_id"]
         if identity in records:
             raise ValueError(f"duplicate monitoring record: {identity}")
@@ -179,10 +183,24 @@ def cohort_report(paths):
             "protocol_sha256", "split", "replay_clock", "replay_speed", "model_runtime", "aggregation_profile_key",
             "preprocessing_in_timed_path", "preprocessed_input_sha256",
         )} | {key: report[key] for key in ("rule_set_sha256", "attribution", "alert_delivery_mode")}
+        if primary:
+            settings.update({key: source[key] for key in ("screening", "producer", "producer_version", "rr_profile_sha256")})
         if policy is not None and policy != settings:
             raise ValueError("monitoring reports must share the frozen protocol, workflow, runtime and replay clock")
         policy = settings
         records[identity] = {"patient_id": source["patient_id"], "report_sha256": sha256(raw).hexdigest()}
+        if len(records) > 1 and bool(primary) != bool(primary_protocol):
+            raise ValueError("cannot pool legacy and Table 8 alert reports")
+        if primary:
+            if primary_protocol is not None and primary_protocol != primary["protocol"]:
+                raise ValueError("alert reports must share the Table 8 scoring protocol")
+            primary_protocol = primary["protocol"]
+            primary_counts.update(primary["counts"])
+            unattributed.update(primary["unattributed_actions"])
+            records[identity].update(
+                source_manifest_sha256=source["source_manifest_sha256"], sample_start=source["sample_start"],
+                sample_end=source["sample_end"], reference_grid_sha256=primary["reference_grid_sha256"],
+            )
         observed += report["benchmark_observable_seconds"]
         known += report["known_reference_seconds"]
         references += report["reference_af_episodes"]
@@ -201,7 +219,7 @@ def cohort_report(paths):
         )
     if not records:
         raise ValueError("at least one monitoring workflow report is required")
-    return {
+    result = {
         "schema_version": "1.0", "protocol": policy, "records": records,
         "record_count": len(records), "patient_count": len({row["patient_id"] for row in records.values()}),
         "benchmark_observable_seconds": observed, "known_reference_seconds": known,
@@ -216,15 +234,52 @@ def cohort_report(paths):
         "latency_seconds": {stage: distribution(latencies[stage]) for stage in STAGES},
         "alert_to_report_completion_replay_seconds": distribution(report_delays),
     }
+    if primary_protocol:
+        result["primary_alert_metrics"] = {
+            "protocol": primary_protocol, **alert_rates(primary_counts), "unattributed_actions": dict(unattributed),
+        }
+    return result
+
+
+def _record_inputs(cohort):
+    return {key: {field: value for field, value in row.items() if field != "report_sha256"}
+            for key, row in cohort["records"].items()}
+
+
+def compare_aggregation(window_support_paths, temporal_cell_paths):
+    conditions = {}
+    for name, paths in (("window_support", window_support_paths), ("temporal_cell", temporal_cell_paths)):
+        reports = [json.loads(path.read_bytes()) for path in paths]
+        if not reports or any(report.get("aggregation") != name for report in reports):
+            raise ValueError(f"expected only replay reports for {name}")
+        condition = cohort_report(paths)
+        if "primary_alert_metrics" not in condition:
+            raise ValueError("aggregation comparison requires the Table 8 alert scoring block")
+        conditions[name] = condition
+    left, right = conditions.values()
+    setting = "aggregation_profile_key"
+    if ({key: value for key, value in left["protocol"].items() if key != setting}
+            != {key: value for key, value in right["protocol"].items() if key != setting}
+            or left["primary_alert_metrics"]["protocol"] != right["primary_alert_metrics"]["protocol"]
+            or _record_inputs(left) != _record_inputs(right)):
+        raise ValueError("aggregation comparison requires the same records, reference grid and replay protocol")
+    return {"schema_version": "af-alert-aggregation-comparison-1", "conditions": conditions}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Pool single-record AF monitoring workflow reports.")
-    parser.add_argument("--record-report", required=True, action="append", type=Path, help="repeat for each selected report.json")
+    parser.add_argument("--record-report", action="append", type=Path, help="repeat for each selected report.json")
+    parser.add_argument("--window-support-report", action="append", type=Path)
+    parser.add_argument("--temporal-cell-report", action="append", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
-        result = cohort_report(args.record_report)
+        if args.record_report and not (args.window_support_report or args.temporal_cell_report):
+            result = cohort_report(args.record_report)
+        elif args.window_support_report and args.temporal_cell_report and not args.record_report:
+            result = compare_aggregation(args.window_support_report, args.temporal_cell_report)
+        else:
+            parser.error("supply --record-report or both paired aggregation report arguments")
         with args.output.open("x", encoding="utf-8", newline="\n") as output:
             output.write(encode(result) + "\n")
     except (OSError, ValueError, TypeError, KeyError) as exc:

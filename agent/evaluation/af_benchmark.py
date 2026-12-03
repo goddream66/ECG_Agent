@@ -131,11 +131,15 @@ def prediction_record(record, config, *, label_mode=False, aggregation="temporal
     return summarize_cells(record, profile, scope, cells)
 
 
-def summarize_window_support(record, profile, scope, windows):
-    watermark = shift(ORIGIN, record["visible_until_sample"] / FS)
+def window_support_profile(profile):
     # Use the same time and coverage constraints on the union of window
     # intervals. Cells' counts and bridge settings have no window equivalent.
-    policy = replace(profile, temporal_cells=None, activation_windows=1, termination_windows=1)
+    return replace(profile, temporal_cells=None, activation_windows=1, termination_windows=1, af_burden=None)
+
+
+def summarize_window_support(record, profile, scope, windows):
+    watermark = shift(ORIGIN, record["visible_until_sample"] / FS)
+    policy = window_support_profile(profile)
     drafts = build_drafts(windows, step_by_window={row["window_id"]: STRIDE_SAMPLES for row in windows},
                           watermark=watermark, complete=True)
     episodes = evaluate_drafts(drafts, policy, watermark=watermark, complete=True)

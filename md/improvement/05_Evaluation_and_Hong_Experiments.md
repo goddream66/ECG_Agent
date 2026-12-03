@@ -31,7 +31,11 @@
 
 源代码已有 `af_latency --screening ecgfounder|rr|fusion`，`af_benchmark freeze/test` 可用于现有批量分数冻结及留出。跨仓库直接复现时，VitalAgent 四组和 ECG_Agent 的数据集、步长、质量门控和事件口径要分别登记。复现 VitalAgent 固定协议和同输入消融应产生两个结果表。 [顺序回放](../../agent/evaluation/af_latency.py) · [批量基准](../../agent/evaluation/af_benchmark.py) · [VitalAgent 仓库](https://github.com/dksezd/VitalAgent)
 
-**事件与告警统计分开。** 完整事件以冻结 IoU 一对一匹配，输出 TP/FP/FN、事件灵敏度、PPV 与 F1。现有每小时未匹配预测由未配对预测除以独立可评分小时；监测链路的未匹配告警由已知参考时段的未匹配内部告警除以已知参考监测小时。记录分母、排除及纳入删失政策。参考发作的窗口/事件/告警覆盖按阶段分别算，报告可用率与告警到报告延迟也单独算。 [事件评分](../../agent/evaluation/event_metrics.py) · [监测阶段评分](../../agent/evaluation/af_monitoring.py)
+**主动监测按告警比较。** `af_latency --monitoring-workflow` 输出 `primary_alert_metrics`，使用 VitalAgent 表 8 的五个统计公式及不重叠 10 秒评分窗。发作内确认覆盖要求连续三个确认阳性窗。短参考发作计入分母。已知标签窗缺预测计为分类错误，未知标签窗单列。告警来自实际创建的内部告警记录，按触发该处理步骤的样本水位归属，同一窗至多计一次。每小时未匹配告警使用全部已知标签监测小时为分母。现有实际可用时间的延迟统计继续报告。 [主指标实现](../../agent/evaluation/af_alert_metrics.py) · [VitalAgent 表 8](https://arxiv.org/html/2605.29483v3#S6.SS2)
+
+**评分单位与模型运行条件。** ECG_Agent 的内部输入仍为 10 秒窗、5 秒步长。评分取同一记录网格上不重叠的 10 秒窗，非网格边界的实际告警归入其发布水位所属的左开右闭评分桶。根据独立原始可观测区间和 IRIDIA 已审核 AF 标注赋值。评分窗不可完整观测、触及不确定标注或 AF 与非 AF 时长打平时标为 Unknown。使用冻结模型或 RR 的有效阳性作为确认输入，另报实际 Episode 确认覆盖率，以区分表 8 的条件覆盖与运行时确认。完整跨框架比较还需要运行相同队列，统一参考标签来源与通知投递层。
+
+要比较两种生产聚合策略，在同一份冻结协议和记录上分别运行 `af_latency --monitoring-workflow --aggregation window_support` 和 `af_latency --monitoring-workflow --aggregation temporal_cell`。随后用 `python -m agent.evaluation.af_monitoring --window-support-report ... --temporal-cell-report ... --output ...` 汇总。重复传入同组参数可合并多条记录。汇总校验两组的记录、区间、参考网格、生产者与回放协议。完整事件的一对一 IoU、F1 和碎片统计用于发作边界诊断。 [汇总入口](../../agent/evaluation/af_monitoring.py) · [事件评分](../../agent/evaluation/event_metrics.py)
 
 ## 4. 实验 E2：持久化与主动监测
 

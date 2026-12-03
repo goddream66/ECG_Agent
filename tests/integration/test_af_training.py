@@ -148,6 +148,10 @@ def test_training_exports_replay_artifact_and_does_not_read_test_waveform(tmp_pa
     pooled = af_monitoring.cohort_report([timing / "report.json"])
     for key in ("reference_coverage_by_stage", "report_outcomes", "latency_seconds", "alert_outcomes"):
         assert pooled[key] == metrics[key]
+    assert pooled["primary_alert_metrics"]["metrics"] == result["primary_alert_metrics"]["metrics"]
+    assert result["primary_alert_metrics"]["counts"]["alerted_af_episodes"] == 1
+    table8_log = [json.loads(line) for line in (timing / "af-alert-windows.jsonl").read_text().splitlines()]
+    assert table8_log[-1]["windows_written"] == len(table8_log) - 2
     with pytest.raises(ValueError, match="duplicate monitoring record"):
         af_monitoring.cohort_report([timing / "report.json"] * 2)
     diagnostics = result["episode_boundary_diagnostics"]
