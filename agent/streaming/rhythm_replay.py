@@ -16,6 +16,8 @@ def replay_iridia_rhythm(store, record, scope, args, visible_until):
     if args.lead != "I":
         raise ValueError("the IRIDIA ECGFounder profile requires Lead I")
     manifest = ECGFounderModelManifest.load(args.rhythm_model_manifest)
+    if manifest.source_waveform_unit is not None and manifest.source_waveform_unit != args.unit:
+        raise ValueError("the replay waveform unit must match the model training manifest")
     runner = ECGFounderRunner(manifest, args.rhythm_device)
     segments = record.segments
     starts = [start for start, _ in segments]

@@ -24,6 +24,7 @@ class ECGFounderModelManifest:
     class_mapping: tuple[str, ...]
     output_semantics: str
     preprocessing: ECGFounderInputProfile
+    source_waveform_unit: str | None = None
 
     @classmethod
     def load(cls, path):
@@ -60,8 +61,14 @@ class ECGFounderModelManifest:
         training_manifest = (path.parent / data["training_manifest"]).resolve()
         if sha256(training_manifest) != data["training_manifest_sha256"]:
             raise ValueError("the ECGFounder training manifest checksum does not match")
+        training = json.loads(training_manifest.read_text(encoding="utf-8-sig"))
+        if not isinstance(training, dict):
+            raise ValueError("the ECGFounder training manifest must be an object")
+        unit = training.get("source_waveform_unit")
+        if unit is not None and unit not in ("mV", "uV", "V"):
+            raise ValueError("invalid source waveform unit in training manifest")
         return cls(artifact, data["artifact_sha256"], data["training_manifest_sha256"], data["backbone_sha256"],
-                   tuple(labels), semantics, ECGFounderInputProfile(**data["preprocessing"]))
+                   tuple(labels), semantics, ECGFounderInputProfile(**data["preprocessing"]), unit)
 
     @property
     def score_semantics(self):

@@ -75,3 +75,10 @@
 - 启用 Cell 时，原 `activation_windows` 和 `termination_windows` 参数以确认 Cell 数解释，秒数参数继续约束时长。默认任何间隔都不桥接。`max_bridge_known_negative_seconds` 可明确放开已知阴性桥接。桥接时长从阳性支持中扣除。不确定、不可观察和跨段间隔始终切断。
 - `af-cells` 按患者、监测流、Profile ID/版本、事件水位和可用时间查询具体决策。Episode 记录阳性 Cell 版本与对应窗口，终止和桥接记录也保留来源。边界语义为 `temporal_cell_support`。
 \n- 离线入口 python -m agent.evaluation.patient_split 根据官方元数据和 ECG 标注生成版本化 split_manifest.csv。比例和种子由实验明确传入。按患者分组，按事件数顺序平衡分配，并记录患者数、多记录患者数、事件数和输入哈希。运行时接入和回放不读取该清单。\n
+
+## ECGFounder AF 下游训练
+
+- `python -m agent.training.train_af_head` 从冻结的 Train / Validation 记录抽取 Lead I 特征。官方单导联主干保持冻结，训练集拟合带 L2 的类别平衡二分类头。验证集按窗口 F1 选择 logit 阈值，保存选择准则、混淆统计和阈值。工程窗口指标仅对应本次抽样与标签策略。
+- 标签来自离线标注。窗口必须完整落在经时长审计的 AF 支持区间内，或完整落在所有标注区间及其边界排除区之外。标签边界余量、时长容差、每条记录每类抽样上限、波形单位和保护区必须显式给出。跨未知文件间隔的参考标注从训练阳性中排除，同时保护其区间免被采为阴性。
+- 训练命令输出 `af_head.pt`、`model_manifest.json`、`training_manifest.json` 和 `training_examples.jsonl`。回放使用该模型清单，波形单位与训练清单对应。训练清单保留官方代码、权重、划分、抽样、环境与模型配置的追溯信息。测试组波形与标签不会被训练命令打开。
+- 官方主干固定为 Git 提交 `04edac702b61c91face519774ddcc0cd712fef23` 与 Hugging Face 权重修订 `2f7e9737c1612fc36ecd7198a1f74fc34e0c1514`。来源文件哈希和单导联预训练权重 SHA256 由加载器核验。窗口阈值可以输入 AF Profile。Temporal Cell 和事件级参数仍须独立在验证组冻结后进行测试组评价。
