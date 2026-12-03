@@ -1,24 +1,26 @@
 """Command-line ingestion, replay and query entry points."""
 
 import argparse
-from dataclasses import asdict
 import json
 from pathlib import Path
 import sqlite3
 import sys
 
-from .core import TASK_PROFILES, Task, run_task
-from .data import journal_windows, replay_wfdb
-from . import iridia
-from .af_detection import AFProfile, RhythmObservation
-from .af_store import replay_af
-from .proactive import ProactiveEngine, drain_reviews
-from .patient_state import project_pending
-from .projection_store import ProjectionRepository
-from .schema import MonitoringProfile, encode, now, timestamp
-from .state import StateStore
-
-REPLAY_PROJECTION_WINDOWS = 12
+from .alerts.lifecycle import AlertLifecycle
+from .core import TASK_PROFILES
+from .core.proposal_workflow import run_pending_proposals
+from .processing.observations import RhythmObservation
+from .proactive.event_detector import AFProfile
+from .proactive.event_pipeline import replay_af
+from .proactive.rule_engine import drain_rules
+from .proactive.rules.profile import load_rule_set
+from .reactive.pipeline import query_state
+from .repositories.migrations import MigrationError
+from .repositories.projection_repository import ProjectionRepository
+from .repositories.sqlite_state_repository import StateStore
+from .schema import encode, timestamp
+from .streaming.replay_engine import ingest
+from .trackers.health_state_tracker import project_pending
 
 
 def parser():
@@ -55,7 +57,10 @@ def parser():
     dataset.add_argument("--lead", choices=["I", "II"], default="I")
     dataset.add_argument("--unit", choices=["mV", "uV", "V", "unknown"], default="unknown")
     dataset.add_argument("--hdf5-key")
+    dataset.add_argument("--continuity-audit", help="checksummed JSON of audited file offsets")
     dataset.add_argument("--visible-until", type=int, help="exclusive replay watermark in stream samples")
+    dataset.add_argument("--rhythm-model-manifest", help="frozen, locally supplied ECGFounder AF head manifest")
+    dataset.add_argument("--rhythm-device", default="cpu", choices=("cpu", "cuda"))
     project = commands.add_parser("project", help="recover a pending local state projection")
     project.add_argument("--patient", required=True)
     project.add_argument("--stream", required=True)
@@ -69,92 +74,24 @@ def parser():
     af.add_argument("--observations", help="JSONL of upstream RhythmObservation objects")
     af.add_argument("--until", type=timestamp)
     af.add_argument("--complete", action="store_true", help="explicitly mark the monitoring context complete")
+    af.add_argument("--rule-profile", help="optional frozen Rule Set JSON")
+    rules = commands.add_parser("rule-replay", help="evaluate committed lifecycle and snapshot outbox entries")
+    rules.add_argument("--patient", required=True)
+    rules.add_argument("--stream", required=True)
+    rules.add_argument("--rule-profile")
+    proposals = commands.add_parser("run-proposals", help="run supported internal review proposals")
+    proposals.add_argument("--patient", required=True)
+    proposals.add_argument("--stream", required=True)
+    proposals.add_argument("--limit", type=int, default=100)
+    alert = commands.add_parser("alert-update", help="update an internal alert's review status")
+    alert.add_argument("--patient", required=True)
+    alert.add_argument("--stream", required=True)
+    alert.add_argument("--alert-id", required=True)
+    alert.add_argument("--expected-version", type=int, required=True)
+    alert.add_argument("--actor", required=True)
+    alert.add_argument("--reason", required=True)
+    alert.add_argument("status", choices=("acknowledged", "resolved", "dismissed", "retracted"))
     return root
-
-
-def ingest(store, args):
-    if args.command == "replay-iridia":
-        return ingest_iridia(store, args)
-    options = json.loads(Path(args.profile).read_text(encoding="utf-8")) if args.profile else {}
-    profile = MonitoringProfile(**options)
-    engine = ProactiveEngine(store, profile)
-    scope = args.patient, args.stream
-    path = Path(args.path).resolve()
-    if args.command == "replay":
-        if path.suffix.lower() == ".hea":
-            path = path.with_suffix("")
-        source = f"{path}.hea\x1f" + encode([args.record, args.start, args.time_basis, args.lead, engine.profile_json])
-        resume = store.checkpoint(scope, source)
-        windows = (
-            (window, window.sample_start + profile.grid(window.fs)[1]) for window in replay_wfdb(
-                path, patient=args.patient, stream=args.stream, record=args.record,
-                start=args.start, time_basis=args.time_basis, lead=args.lead,
-                seconds=profile.window_seconds, stride=profile.stride_seconds, resume_sample=resume,
-            )
-        )
-    else:
-        stat = path.stat()
-        source = f"{path}\x1f" + encode([stat.st_dev, stat.st_ino, engine.profile_json])
-        windows = journal_windows(
-            path, patient=args.patient, stream=args.stream, follow=args.follow,
-            offset=store.checkpoint(scope, source),
-        )
-    count = 0
-    project_pending(store, scope)
-    drain_reviews(store, scope)
-    for window, cursor in windows:
-        if engine.ingest(window, source=source, cursor=cursor):
-            drain_reviews(store, scope)
-            count += 1
-            if args.command == "monitor" or count % REPLAY_PROJECTION_WINDOWS == 0:
-                project_pending(store, scope)
-            if args.command == "monitor" and args.follow:
-                print(encode({"window_id": window.window_id, "end": window.end}), flush=True)
-    project_pending(store, scope)
-    return {"committed_windows": count}
-
-
-def ingest_iridia(store, args):
-    record = iridia.manifest(args.path, args.metadata, args.record, hdf5_key=args.hdf5_key)
-    scope = record.patient_id, args.stream
-    engine = ProactiveEngine(store, MonitoringProfile(stride_seconds=5))
-    source = f"{record.directory}\x1f" + encode([record.checksum, args.start, args.lead, args.unit])
-    with store.transaction(write=True):
-        store.bind_manifest(scope, args.record, record.checksum, {
-            "source_record_start_time": record.source_record_start_time,
-            "time_semantics": "shifted", "parts": [asdict(part) for part in record.parts],
-            "lead_order": ["I", "II"], "sampling_rate_hz": iridia.FS,
-            "calibration": {"stream_sample_start": 0, "stream_sample_end": iridia.CALIBRATION_SAMPLES},
-            "segment_tails": record.tails(), "gaps": record.gaps,
-        })
-        store.bind_record(scope, args.record, encode({
-            "start": args.start, "fs": float(iridia.FS), "unit": args.unit,
-            "lead": args.lead, "source": str(record.directory),
-        }))
-    cursor = store.checkpoint(scope, source)
-    watermark_source = source + "\x1fwatermark"
-    available = record.parts[-1].end
-    watermark = min(available, args.visible_until) if args.visible_until is not None else available
-    if watermark < store.checkpoint(scope, watermark_source):
-        raise ValueError("cannot move a committed replay watermark backwards")
-    count = 0
-    project_pending(store, scope)
-    drain_reviews(store, scope)
-    for window, next_start in iridia.windows(
-        record, stream=args.stream, start=args.start, lead=args.lead, unit=args.unit,
-        cursor=cursor, visible_until=watermark,
-    ):
-        if engine.ingest(window, source=source, cursor=next_start):
-            drain_reviews(store, scope)
-            count += 1
-            if count % REPLAY_PROJECTION_WINDOWS == 0:
-                project_pending(store, scope)
-    project_pending(store, scope)
-    with store.transaction(write=True):
-        store.advance(scope, watermark_source, watermark)
-    return {"committed_windows": count, "patient_id": record.patient_id,
-            "source_manifest_sha256": record.checksum, "segment_tails": record.tails(),
-            "visible_until_stream_sample": watermark}
 
 
 def main(argv=None):
@@ -163,10 +100,18 @@ def main(argv=None):
     try:
         with StateStore(args.db) as store:
             if args.command == "query":
-                task = Task(args.patient, args.stream, args.intent, args.until or now(), args.since,
-                            args.event_id, available_by=args.available_by, state_mode=args.state_mode)
-                with store.transaction(write=True):
-                    result = run_task(store, task)
+                result = query_state(
+                    store, args.patient, args.stream, args.intent, until=args.until,
+                    since=args.since, event_id=args.event_id, available_by=args.available_by,
+                    state_mode=args.state_mode,
+                )
+            elif args.command == "alert-update":
+                scope = args.patient, args.stream
+                result = AlertLifecycle(store).transition(
+                    scope, args.alert_id, args.expected_version, args.status,
+                    actor=args.actor, reason=args.reason,
+                ).to_dict()
+                project_pending(store, scope)
             elif args.command == "project":
                 scope = args.patient, args.stream
                 if args.backfill:
@@ -177,8 +122,18 @@ def main(argv=None):
             elif args.command == "backup":
                 store.backup_to(args.destination)
                 result = {"backup": str(Path(args.destination).resolve())}
+            elif args.command == "run-proposals":
+                result = run_pending_proposals(store, (args.patient, args.stream), limit=args.limit)
+            elif args.command == "rule-replay":
+                scope = args.patient, args.stream
+                result = drain_rules(store, scope, load_rule_set(args.rule_profile))
+                created = AlertLifecycle(store).drain_requests(scope)
+                if created:
+                    result["alerts_created"] = created
+                project_pending(store, scope)
             elif args.command == "af-replay":
                 scope = args.patient, args.stream
+                rule_set = load_rule_set(args.rule_profile)
                 profile = AFProfile(**json.loads(Path(args.profile).read_text(encoding="utf-8-sig")))
                 if args.observations:
                     with Path(args.observations).open(encoding="utf-8-sig") as file:
@@ -188,13 +143,18 @@ def main(argv=None):
                 else:
                     result = replay_af(store, scope, profile, until=args.until, complete=args.complete)
                 project_pending(store, scope)
+                result["rules"] = drain_rules(store, scope, rule_set)
+                created = AlertLifecycle(store).drain_requests(scope)
+                if created:
+                    result["rules"]["alerts_created"] = created
+                    project_pending(store, scope)
             else:
                 result = ingest(store, args)
         print(encode(result))
         return 0
     except KeyboardInterrupt:
         return 130
-    except (ValueError, TypeError, OSError, sqlite3.Error) as exc:
+    except (ValueError, TypeError, OSError, sqlite3.Error, MigrationError) as exc:
         print(f"ecg-agent: {exc}", file=sys.stderr)
         return 1
 

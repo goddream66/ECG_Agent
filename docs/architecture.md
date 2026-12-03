@@ -1,0 +1,61 @@
+# ECG Agent V1 架构对照
+
+设计来源是项目的 md 目录。13 份文档已与此前提供的对应版本逐一核对。总体设计第 16 节规定顶层职责，各专项设计细化输入、输出和存储边界。实现沿用 agent 包名、SQLite 存储和原有 CLI。
+
+## 运行链路
+
+1. 数据 Adapter 只读加载源文件与清单。流处理层按固定网格切窗，管理文件连续性、水位和提交游标。
+2. ECG 处理层分别输出原始质量、原生测量和节律证据。Repository 同一事务保存窗口、证据及采集检查点。
+3. 窗口检测生成评估与候选。Aggregator 构建候选归属及时间支持，Lifecycle 单独判断状态，Repository 追加事件版本与生命周期 Outbox。
+4. Tracker 从已提交证据投影患者状态，原子保存快照、投影检查点和状态 Outbox。Rule Engine 读取 Outbox 与提交版本，生成内部提议。
+5. Reactive 调用共享 Core、工具注册表和证据验证器。离线评价单独读取参考标注。
+
+## 13 份设计的落点与验收边界
+
+| 设计 | 本版代码落点 | 待补齐或验收 |
+| --- | --- | --- |
+| [总体长期监测](../md/ECG_Agent_General_Longitudinal_Monitoring_V1.0.md) §16、§27–28 | agent/core、reactive、proactive、tools 分工。查询走共享编排器与证据校验器。 | Planner 当前采用确定性任务到工具的映射。LLM 客户端、交互式计划修订和人工工作流未接入。 |
+| [使用场景与数据集](../md/V1_Use_Case_and_Dataset_Selection.md) §4、§7、§9 | IRIDIA-AF 为主回放路径，WFDB 用于辅助验证，参考标注留在评价层。 | 真实数据的边界审计、患者级划分和 Noise Holter 专项适配。 |
+| [统一数据模型与接入](../md/V1_Data_Schema_and_Adapter_Design.md) §4–9、§12 | data/adapters 和 schema 管理左闭右开的样本区间、文件哈希、来源区段、身份与时间语义。 | 完整 SourceAsset、ProcessingRun 及其他数据集字段契约。 |
+| [窗口和流](../md/V1_Signal_Window_and_Streaming_Design.md) §4–9 | streaming/window_processor 和 replay_engine 使用 10 秒窗、5 秒步长。已验证文件偏移可用哈希绑定的审计清单提交。 | 默认 24 小时分段坐标上的短文件边界仍需真实数据审计。 |
+| [ECG 处理](../md/V1_ECG_Processing_Pipeline_Design.md) §6、§24–27、§39 | processing 分开原始质量、原生测量和上游节律契约。原生 R 峰不足时仍可消费质量合格的独立节律结果。 | 可选 ECGFounder 路径已接入提交窗口和右侧保护区。真实训练权重和 IRIDIA-AF 模型性能仍需验证。 |
+| [端到端实验补充](../md/V1_IRIDIA_AF_End_to_End_Experiment_Addendum.md) §9–13、§18–23 | 重叠切窗、节律证据右侧样本水位、独立 Mask 的一对一 IoU 评价。 | Temporal Cell 融合尚未接入正式实验路径。还需冻结 Mask、患者划分、阈值、边界误差和延迟口径。 |
+| [患者状态](../md/V1_Patient_State_Schema_Design.md) §7–9、§24–32 | state/state_builder 分开最新信号与最近有效生理状态，输出覆盖、基线、趋势和事件引用。 | 当前以监测上下文为范围。临床 AF burden 保持未计算，患者跨上下文投影待补。 |
+| [健康状态跟踪](../md/V1_Health_State_Tracker_Design.md) §16、§36–44 | trackers/health_state_tracker 只通过 Repository 投影。重叠 HR 按时长加权、RR 按 R 峰对去重。迟到更正生成新趋势版本。 | 真实数据上的基线和滚动口径仍需标定。 |
+| [状态 Repository](../md/V1_State_Repository_Design.md) §13–25 | repositories 集中 SQL。证据、快照、事件版本、两类检查点和 Outbox 保留事务边界，支持记录和重建两种 As-of。 | 用真实长程回放补全迁移、故障恢复和性能验收。 |
+| [事件检测](../md/V1_Event_Detection_Design.md) §7–13、§17–21 | proactive/event_detector 按窗口评估，区分候选、阴性、歧义、无法评价和失败。HR/RR 不能独立触发 AF。 | 仍需验证真实节律模型与质量分层覆盖率。 |
+| [事件聚合](../md/V1_Event_Aggregator_Design.md) §13–21、§37–52 | proactive/event_aggregator 管理候选关联、缺口、支持区间、稳定 ID、Merge/Split。 | 默认保守不跨未知缺口。高级桥接及阴性分隔阈值待验证。 |
+| [事件生命周期](../md/V1_Event_Lifecycle_Design.md) §7–9、§24、§58–65 | proactive/event_lifecycle 按证据判断状态，Repository 原子提交版本、转换记录和生命周期 Outbox。 | 尚无逐窗异步消费与完整乱序处理。批量 AF 回放的完成时间不能作为实时检测延迟。 |
+| [规则引擎](../md/V1_Rule_Engine_Design.md) §5、§8–14、§16–19 | proactive/rule_engine 和 rules 实现版本化默认生命周期规则、受限 AST、三值逻辑、证据绑定、触发去重及待处理提议取消。 | 复发、重复低质量和趋势规则默认关闭。定时触发、复杂时间操作符、Planner 提议消费和 AlertRequest 工作流未接入。 |
+
+## 关键契约与入口
+
+- 原有 replay-iridia、af-replay、query、project、backup 命令继续可用，旧模块入口保留兼容导入。
+- query latest、query state 和 query trend 共用重叠时长加权与 RR 去重规则，并支持 --available-by。原始窗口测量保留，状态里的更正结果核对具体 Observation 版本。
+- 已审计地确认文件连续或有缺口时，可用 replay-iridia --continuity-audit FILE.json。JSON 包含 dataset_version、record_id、audit_reference、parts。每个 parts 项包含 source_file_index、source_sha256，以及非负整数 stream_sample_start。映射参与清单哈希，映射变更使用新流 ID。
+- 节律 JSONL 可添加 required_input_end_sample。它是模型输入的右开终点。回放水位到达该终点后才发布对应证据。
+- af-replay 提交事件和状态投影后消费默认规则。rule-replay --patient ID --stream STREAM 可恢复已提交的规则输入。可用 --rule-profile 指定版本化 JSON。
+- 离线评价入口为 python -m agent.evaluation.event_metrics MANIFEST.json --iou-threshold VALUE。单上下文输入包含 predictions、references、benchmark_mask。每个事件包含 id 和秒级 intervals，可显式标记 censored。正式实验只使用验证集冻结的阈值和独立 Mask。
+- 生命周期、规则触发与临床告警的状态独立。旧的断流与低质量提醒作为内部运行记录保留，V1 规则输出内部提议。
+
+## 审计重构
+
+- 窗口接入走 ingestion/service。普通监测事件的阈值判断和状态更新分别走 events/detection 与 events/lifecycle。事务提交后的内部审阅由 reviews/dispatcher 消费。
+- query episodes 返回普通监测事件和 AF Episode 的统一契约，包括事件版本、证据引用、窗口引用和边界语义。状态快照通过 episode_refs 引用同一版本。AF 专项字段继续保留在 payload。
+- 普通监测事件版本与 Outbox 在同一事务提交。自定义规则可选择 operational_event 输入。默认 IRIDIA-AF 规则继续使用原有输入配置。
+- SQLite 按编号迁移，旧库的普通监测事件历史升级为单调版本并补齐 Outbox。迁移失败回滚，未知的未来版本会明确拒绝打开。
+- WFDB 续跑对头文件和信号文件做内容校验。旧检查点首次升级时，先逐窗核对数据库中已有的样本指纹，再绑定文件清单。
+- AF 标签模式可用 producer 与 producer_version 固定单一来源，或用 allowed_producers 固定多个生产者和版本配对。旧的未限定来源 Profile 仍可重放。多个合格来源产生冲突标签时保留歧义状态。
+- PatientStateSnapshot、EvidenceEnvelope 和 IRIDIA 文件样本映射 SourceSpan 在生成处使用版本化类型。覆盖率和生理状态由 state/state_projector 计算，Tracker 负责调度与提交。
+- 状态投影按事件时间、可用时间和投影序号筛选证据。AF 版本还必须满足自身的决策水位，早于水位的查询不会把该版本计入证据水位。
+- AF 窗口评估从数据库检查点恢复，只重新评估新窗口、新增或修订的节律证据，以及刚达到右侧样本水位的证据。同水位且评估无变化时复用事件结果。事件聚合另外索引已验证的分界和事件头。证据变动后从前一个分界重算，走到仍成立的后继分界即停止。水位推进继续处理尾部。合并跨过旧分界时扩大范围，结束监测时检查最终事件的删失状态。首次回放及旧库首次升级需建立索引。连续且尚无可重用分界的片段整体重算。
+- AlertRecord 单独保存版本。query alerts 可按事件时间和可用时间查询，alert-update 使用预期版本和操作人推进确认、解决、忽略或撤回。显式启用的事件规则可生成内部 AlertRequest，由 Alert Lifecycle 在事务中消费。当前只保存内部告警记录。
+- Agent Core 有独立的计划、执行、证据汇总、验证和补充查询模块。run-proposals 可消费支持的内部审阅提议，固定触发时的事件、状态版本和知识截点。任务、状态历史、工具记录及提议回执在同一事务保存。需要人工处理的提议继续留在待办队列。
+
+## ECGFounder 节律回放
+
+- 在具备 PyTorch 的环境使用模型可选依赖。对已有 `replay-iridia` 命令增加 `--rhythm-model-manifest`，必要时用 `--rhythm-device cuda`。Lead I 和波形单位须明确。原生测量先提交，模型逐窗保存分数、降级原因或失败状态。
+- 模型 JSON 声明 `format` 为 `torchscript`，`architecture_commit` 为 `04edac702b61c91face519774ddcc0cd712fef23`。`artifact` 是已训练 AF 头的本地文件，`training_manifest` 是本地训练清单。两者都要提供对应的 `artifact_sha256` 与 `training_manifest_sha256`。`backbone_sha256` 记录训练使用的预训练权重内容标识。
+- `preprocessing` 固定 `left_guard_samples` 和 `right_guard_samples`，单位是 200 Hz 的源样本。先用 5:2 多相重采样，再按锁定的 ECGFounder 单导联滤波链处理，裁出 5000 点后做窗口内 Z-score。保护区跨入校准段、断流或记录之外时记录不可用。右侧保护区尚未释放时保留模型游标等待后续回放。
+- `output_semantics` 支持 `binary_logit`、`class_logits`、`af_probability`。单输出时 `class_mapping` 为 `["AF"]`。双类输出按模型约定顺序包含 `AF` 与 `non_AF`，AF 分数为两者 logit 之差。正式 AF Profile 使用回放返回的 `producer`、`producer_version` 和 `score_semantics`，阈值由已冻结的验证实验给出。原始证据分别保留模型、保护区、源文件和样本范围。
+- 原始样本释放水位与完整窗口水位分别保存。AF 可在右保护区释放后推进到该时间，状态仍标明最近一次完整窗口的时间。固定提交的 [单导联示例](https://github.com/PKUDigitalHealth/ECGFounder/blob/04edac702b61c91face519774ddcc0cd712fef23/dataset.py)、[滤波实现](https://github.com/PKUDigitalHealth/ECGFounder/blob/04edac702b61c91face519774ddcc0cd712fef23/util.py) 和 [微调入口](https://github.com/PKUDigitalHealth/ECGFounder/blob/04edac702b61c91face519774ddcc0cd712fef23/finetune_model.py) 记录在实验来源里。

@@ -1,0 +1,414 @@
+import json
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from agent.af_detection import AFProfile, RhythmObservation
+from agent.af_store import latest_episodes, replay_af
+from agent.alerts.lifecycle import AlertLifecycle
+from agent.core import Task, run_task
+from agent.core.proposal_workflow import run_pending_proposals
+from agent.patient_state import project_pending
+from agent.proactive import ProactiveEngine, event_pipeline
+from agent.proactive.rule_engine import drain_rules
+from agent.proactive.rules.profile import load_rule_set
+from agent.repositories.projection_repository import ProjectionRepository
+from agent.schema import MonitoringProfile, SignalWindow, now, shift
+from agent.state import StateStore
+
+
+START = "2026-01-01T00:00:00+00:00"
+SCOPE = ("patient", "test")
+PROFILE = AFProfile("synthetic", "1", 2, 15, 2, 15, 0)
+
+
+def load(store, count):
+    engine = ProactiveEngine(store, MonitoringProfile(stride_seconds=5))
+    cycle = np.arange(125) / 125
+    pulse = np.tile(np.exp(-0.5 * (((cycle + 0.5) % 1 - 0.5) / 0.025) ** 2), 10)
+    windows = []
+    for i in range(count):
+        window = SignalWindow(*SCOPE, "test", START, "replay", i * 625, 125, "I", "mV", "test", pulse)
+        engine.ingest(window, source="test", cursor=i * 625 + 625)
+        windows.append(window)
+    return windows
+
+
+def observation(window, label, *, revision="1", supersedes=None):
+    return RhythmObservation(f"{window.window_id}-{revision}", window.window_id, "fixture", "1",
+                             "usable", label=label, supersedes=supersedes)
+
+
+def events(store, available_by=None):
+    return latest_episodes(store, SCOPE, shift(START, 100), available_by or now(), include_inactive=True)
+
+
+def test_af_lifecycle_requires_full_negative_support_and_persists_versions(tmp_path):
+    with StateStore(tmp_path / "af.sqlite3") as store:
+        windows = load(store, 6)
+        items = [observation(window, "AF_suspected" if i < 2 else "non_AF_or_other")
+                 for i, window in enumerate(windows)]
+        replay_af(store, SCOPE, PROFILE, until=shift(START, 20), observations=items)
+        first, = events(store)
+        assert first["status"] == "active" and first["supported_duration_seconds"] == 15
+        assert first["termination_intervals"] == []
+        replay_af(store, SCOPE, PROFILE, until=shift(START, 25))
+        assert events(store)[0]["pending_end"]
+        result = replay_af(store, SCOPE, PROFILE, complete=True)
+        assert result["episode_versions_written"] == 1
+        closed, = events(store)
+        assert closed["event_id"] == first["event_id"] and closed["status"] == "closed"
+        assert closed["first_detection_available_at"] == first["first_detection_available_at"]
+        assert closed["closed_available_at"] >= first["activated_available_at"]
+        assert store.db.execute("SELECT count(*) FROM af_lifecycle_transitions").fetchone()[0] == 2
+        assert closed["termination_boundary"] == [shift(START, 15), shift(START, 15)]
+        assert events(store, first["available_at"]) == [first]
+        assert replay_af(store, SCOPE, PROFILE, observations=items)["episode_versions_written"] == 0
+        assert store.db.execute("SELECT count(*) FROM af_candidates").fetchone()[0] == 2
+        state = project_pending(store, SCOPE)
+        assert state["event_summary"]["af_episode_refs"][0]["event_version"] == closed["event_version"]
+        with store.transaction(write=True):
+            report = run_task(store, Task(*SCOPE, "af-events", shift(START, 40)))
+        assert report["result"] == [closed]
+
+
+def test_missing_assessment_splits_and_late_positive_merges(tmp_path):
+    with StateStore(tmp_path / "af.sqlite3") as store:
+        windows = load(store, 3)
+        left, right = [observation(windows[i], "AF_suspected") for i in (0, 2)]
+        replay_af(store, SCOPE, PROFILE, observations=[left, right])
+        split = events(store)
+        assert [event["status"] for event in split] == ["interrupted", "candidate"]
+        middle = observation(windows[1], "AF_suspected")
+        replay_af(store, SCOPE, PROFILE, observations=[middle])
+        merged = events(store)
+        active, = [item for item in merged if item["status"] == "active"]
+        assert active["supported_duration_seconds"] == 20
+        assert active["event_id"] == min(event["event_id"] for event in split)
+        assert len(active["merged_from_event_ids"]) == 1
+        revised = observation(windows[1], "indeterminate", revision="2", supersedes=middle.observation_id)
+        replay_af(store, SCOPE, PROFILE, observations=[revised])
+        fragments = events(store)
+        assert len(fragments) == 2 and all(item["status"] in ("candidate", "interrupted") for item in fragments)
+        assert all(item["supported_duration_seconds"] == 10 for item in fragments)
+
+
+def test_unavailable_and_conflicting_rhythm_do_not_create_candidates(tmp_path):
+    with StateStore(tmp_path / "af.sqlite3") as store:
+        window, second = load(store, 2)
+        left = observation(window, "AF_suspected")
+        other = RhythmObservation("opposite", window.window_id, "other-model", "1", "usable",
+                                  label="non_AF_or_other")
+        replay_af(store, SCOPE, PROFILE, complete=True, observations=[left, other])
+        statuses = [json.loads(row["body"])["status"] for row in store.db.execute("SELECT body FROM af_assessments")]
+        assert statuses == ["indeterminate", "not_evaluable"]
+        assert not events(store)
+        with pytest.raises(ValueError, match="outside"):
+            replay_af(store, SCOPE, PROFILE, observations=[
+                observation(second, "AF_suspected"),
+                RhythmObservation("bad", "bad-window", "fixture", "1", "usable", label="AF_suspected"),
+            ])
+        assert store.db.execute("SELECT count(*) FROM rhythm_observations").fetchone()[0] == 2
+        replay_af(store, SCOPE, PROFILE, observations=[observation(second, "AF_suspected")])
+        censored, = events(store)
+        assert censored["status"] == "censored" and censored["right_censored"]
+
+
+def test_stability_watermark_does_not_move_with_additional_negatives(tmp_path):
+    with StateStore(tmp_path / "af.sqlite3") as store:
+        windows = load(store, 8)
+        profile = replace(PROFILE, stability_seconds=4, allowed_lateness_seconds=1)
+        items = [observation(window, "AF_suspected" if i < 2 else "non_AF_or_other")
+                 for i, window in enumerate(windows)]
+        replay_af(store, SCOPE, profile, until=shift(START, 30), observations=items)
+        pending, = events(store)
+        assert pending["pending_end"]
+        assert pending["termination_assessment"]["ready_at_event_time"] == shift(START, 35)
+        replay_af(store, SCOPE, profile, until=shift(START, 35))
+        closed, = events(store)
+        assert closed["status"] == "closed"
+        assert closed["termination_intervals"] == [[shift(START, 15), shift(START, 30)]]
+        assert replay_af(store, SCOPE, profile)["episode_versions_written"] == 0
+
+
+def test_explicit_completion_preserves_reason_for_quality_interruption(tmp_path):
+    with StateStore(tmp_path / "af.sqlite3") as store:
+        first, second, _ = load(store, 3)
+        replay_af(store, SCOPE, PROFILE, observations=[observation(w, "AF_suspected") for w in (first, second)])
+        stopped, = events(store)
+        assert stopped["status"] == "interrupted"
+        assert stopped["left_censored"]
+        replay_af(store, SCOPE, PROFILE, complete=True)
+        censored, = events(store)
+        assert censored["status"] == "censored" and censored["right_censored"]
+        assert censored["interruption"] == stopped["interruption"]
+        assert censored["monitoring_end"] == shift(START, 20)
+
+
+def test_committed_activation_proposes_review_and_retraction_cancels_it(tmp_path):
+    with StateStore(tmp_path / "af.sqlite3") as store:
+        windows = load(store, 2)
+        first, last = [observation(window, "AF_suspected") for window in windows]
+        replay_af(store, SCOPE, PROFILE, observations=[first, last])
+        snapshot = project_pending(store, SCOPE)
+        original, = events(store)
+        counters = drain_rules(store, SCOPE)
+        assert counters == {"inputs_processed": 1, "evaluations_written": 6, "proposals_created": 1}
+        proposal, = [json.loads(row["body"]) for row in store.db.execute("SELECT body FROM rule_proposal_versions")]
+        assert proposal["task_intent"] == "review_af_episode"
+        assert proposal["evidence_refs"]["snapshot_id"] == snapshot["snapshot_id"]
+        assert drain_rules(store, SCOPE)["evaluations_written"] == 0
+        assert store.db.execute("SELECT count(*) FROM alerts").fetchone()[0] == 0
+
+        revisions = [
+            observation(window, "non_AF_or_other", revision="correction", supersedes=superseded.observation_id)
+            for window, superseded in zip(windows, (first, last))
+        ]
+        replay_af(store, SCOPE, PROFILE, observations=revisions)
+        project_pending(store, SCOPE)
+        assert drain_rules(store, SCOPE)["proposals_created"] == 1
+        revised = store.db.execute(
+            "SELECT body FROM rule_proposal_versions WHERE proposal_id=? ORDER BY revision DESC LIMIT 1",
+            (proposal["proposal_id"],),
+        ).fetchone()
+        assert json.loads(revised["body"])["status"] == "cancelled"
+        assert events(store, original["available_at"]) == [original]
+
+
+def test_lookahead_evidence_is_withheld_until_required_samples_arrive(tmp_path):
+    with StateStore(tmp_path / "af.sqlite3") as store:
+        first, second, _ = load(store, 3)
+        profile = replace(PROFILE, activation_windows=1, activation_seconds=0)
+        evidence = replace(observation(first, "AF_suspected"), required_input_end_sample=second.sample_end)
+        replay_af(store, SCOPE, profile, until=first.end, observations=[evidence])
+        assert not events(store)
+        replay_af(store, SCOPE, profile, until=second.end)
+        episode, = events(store)
+        assert episode["candidate_ids"]
+        assert episode["decision_watermark"] == second.end
+
+
+def test_shared_event_contract_and_opt_in_gap_rule(tmp_path):
+    with StateStore(tmp_path / "combined.sqlite3") as store:
+        windows = load(store, 2)
+        later = replace(windows[-1], sample_start=5000)
+        ProactiveEngine(store, MonitoringProfile(stride_seconds=5)).ingest(
+            later, source="test", cursor=5625,
+        )
+        replay_af(store, SCOPE, PROFILE, observations=[observation(window, "AF_suspected") for window in windows])
+        state = project_pending(store, SCOPE)
+        with store.transaction(write=True):
+            report = run_task(store, Task(*SCOPE, "episodes", later.end))
+            before_gap = run_task(store, Task(*SCOPE, "episodes", windows[-1].end))
+        af, gap = report["result"]
+        assert [row["event_type"] for row in report["result"]] == ["atrial_fibrillation", "stream_gap"]
+        assert gap["event_version"] == 1 and gap["boundary_semantics"] == "stream_gap"
+        assert af["payload"]["candidate_ids"] and af["evidence_refs"]
+        assert af["time_domain_id"] == gap["time_domain_id"] == "replay"
+        assert all(row["event_type"] != "stream_gap" for row in (before_gap["result"] or []))
+        assert state["event_summary"]["episode_refs"] == [
+            {key: row[key] for key in ("event_id", "event_version", "event_type", "status")} for row in (af, gap)
+        ]
+        profile_path = tmp_path / "gap_rule.json"
+        profile_path.write_text(json.dumps({
+            "rule_set_id": "operational-fixture", "version": "1", "rules": [{
+                "rule_id": "gap-review", "version": "1", "enabled": True, "source_type": "operational_event",
+                "condition": {"field": "event.event_type", "operator": "eq", "value": "stream_gap"},
+                "action": "request_data_quality_review", "task_intent": "review-gap",
+            }],
+        }), encoding="utf-8")
+        rules = load_rule_set(profile_path)
+        assert drain_rules(store, SCOPE, rules) == {
+            "inputs_processed": 1, "evaluations_written": 1, "proposals_created": 1,
+        }
+        assert drain_rules(store, SCOPE, rules)["inputs_processed"] == 0
+        entry = json.loads(store.db.execute("SELECT body FROM rule_evaluations").fetchone()[0])
+        assert entry["evidence_refs"]["episode"] == {"id": gap["event_id"], "version": 1}
+
+
+def test_label_profile_pins_producer_versions(tmp_path):
+    with StateStore(tmp_path / "af.sqlite3") as store:
+        windows = load(store, 2)
+        rejected = replace(observation(windows[0], "AF_suspected"), producer_version="unapproved")
+        accepted = observation(windows[1], "AF_suspected")
+        strict = replace(PROFILE, allowed_producers=[["fixture", "1"]])
+        replay_af(store, SCOPE, strict, observations=[rejected, accepted])
+        episode, = events(store)
+        assert episode["status"] == "candidate"
+        assert episode["member_windows"] == [windows[1].window_id]
+        assert store.db.execute("SELECT count(*) FROM af_candidates").fetchone()[0] == 1
+        with pytest.raises(ValueError, match="declared together"):
+            replace(PROFILE, producer="fixture")
+
+
+def test_snapshot_evidence_honors_episode_decision_watermark(tmp_path):
+    with StateStore(tmp_path / "watermark.sqlite3") as store:
+        windows = load(store, 3)
+        replay_af(store, SCOPE, PROFILE, until=shift(START, 17), observations=[
+            observation(window, "AF_suspected") for window in windows[:2]
+        ])
+        episode, = events(store)
+        snapshot = project_pending(store, SCOPE)
+        assert snapshot["event_summary"]["episode_refs"][0]["event_version"] == episode["event_version"]
+        repo = ProjectionRepository(store)
+        assert repo.evidence_watermark(SCOPE, windows[1].end, now()) < episode["available_at"]
+        assert repo.evidence_watermark(SCOPE, windows[2].end, now()) >= episode["available_at"]
+
+
+def test_af_assessment_checkpoint_replays_new_and_revised_windows_only(tmp_path, monkeypatch):
+    path = tmp_path / "incremental.sqlite3"
+    with StateStore(path) as store:
+        windows = load(store, 4)
+        replay_af(store, SCOPE, PROFILE, until=windows[1].end, observations=[
+            observation(window, "AF_suspected") for window in windows[:2]
+        ])
+    assessed = []
+    assess = event_pipeline.assess
+
+    def record(window, observations, profile):
+        assessed.append(window["window_id"])
+        return assess(window, observations, profile)
+
+    monkeypatch.setattr(event_pipeline, "assess", record)
+    with StateStore(path) as store:
+        report = replay_af(store, SCOPE, PROFILE, until=windows[2].end)
+        assert report["updated_assessments"] == 1
+        assert assessed == [windows[2].window_id]
+        assessed.clear()
+        late = observation(windows[0], "non_AF_or_other", revision="2", supersedes=observation(
+            windows[0], "AF_suspected",
+        ).observation_id)
+        replay_af(store, SCOPE, PROFILE, until=windows[2].end, observations=[late])
+        assert assessed == [windows[0].window_id]
+        assessed.clear()
+        identical = replay_af(store, SCOPE, PROFILE, until=windows[2].end, observations=[late])
+        assert identical["episode_versions_written"] == 0 and assessed == []
+
+
+def test_rule_alert_request_is_applied_once_by_lifecycle(tmp_path):
+    path = tmp_path / "rule-alert.sqlite3"
+    profile_path = tmp_path / "rule.json"
+    profile_path.write_text(json.dumps({
+        "rule_set_id": "alert-fixture", "version": "1", "rules": [{
+            "rule_id": "af-alert", "version": "1", "enabled": True,
+            "condition": {"field": "event.status", "operator": "eq", "value": "active"},
+            "action": "raise_internal_alert", "task_intent": "review",
+        }],
+    }), encoding="utf-8")
+    with StateStore(path) as store:
+        windows = load(store, 2)
+        replay_af(store, SCOPE, PROFILE, observations=[observation(window, "AF_suspected") for window in windows])
+        episode, = events(store)
+        drain_rules(store, SCOPE, load_rule_set(profile_path))
+        assert store.db.execute("SELECT status FROM alert_requests").fetchone()[0] == "pending"
+        assert store.db.execute("SELECT count(*) FROM alert_versions").fetchone()[0] == 0
+    with StateStore(path) as store:
+        assert AlertLifecycle(store).drain_requests(SCOPE) == 1
+        assert AlertLifecycle(store).drain_requests(SCOPE) == 0
+        assert store.db.execute("SELECT status FROM alert_requests").fetchone()[0] == "applied"
+        snapshot = project_pending(store, SCOPE)
+        with store.transaction(write=True):
+            report = run_task(store, Task(*SCOPE, "alerts", windows[-1].end))
+        alert, = report["result"]
+        assert alert["delivery_mode"] == "internal_only"
+        assert alert["evidence_refs"] == [{
+            "event_id": episode["event_id"], "event_version": episode["event_version"],
+        }]
+        assert alert["trigger_refs"]
+        assert snapshot["alert_summary"]["alert_refs"][0]["alert_id"] == alert["alert_id"]
+
+
+def test_proposal_workflow_pins_evidence_and_records_one_run(tmp_path):
+    path = tmp_path / "proposal.sqlite3"
+    with StateStore(path) as store:
+        windows = load(store, 2)
+        replay_af(store, SCOPE, PROFILE, observations=[observation(window, "AF_suspected") for window in windows])
+        episode, = events(store)
+        snapshot = project_pending(store, SCOPE)
+        assert drain_rules(store, SCOPE)["proposals_created"] == 1
+        replay_af(store, SCOPE, PROFILE, complete=True)
+        assert events(store)[0]["event_version"] > episode["event_version"]
+    with StateStore(path) as store:
+        assert run_pending_proposals(store, ("another", SCOPE[1]))["processed"] == 0
+        result = run_pending_proposals(store, SCOPE)
+        item, = result["tasks"]
+        assert item["status"] == "evidence_available"
+        run = json.loads(store.db.execute("SELECT body FROM runs WHERE id=?", (item["run_id"],)).fetchone()[0])
+        assert run["result"]["event_version"] == episode["event_version"]
+        assert run["trace"][1]["data"]["snapshot_id"] == snapshot["snapshot_id"]
+        assert [step["tool_name"] for step in run["plan"]["steps"]] == [
+            "get_pinned_episode", "get_pinned_state", "get_latest_window",
+        ]
+        statuses = [row[0] for row in store.db.execute(
+            "SELECT status FROM agent_task_transitions WHERE task_id=? ORDER BY sequence", (item["task_id"],),
+        )]
+        assert statuses == ["created", "planned", "running", "evidence_available"]
+    with StateStore(path) as store:
+        assert run_pending_proposals(store, SCOPE)["processed"] == 0
+        assert store.db.execute("SELECT count(*) FROM agent_tasks").fetchone()[0] == 1
+
+
+def test_af_local_ranges_match_full_replay_across_append_and_late_edits(tmp_path, monkeypatch):
+    incremental = tmp_path / "ranges.sqlite3"
+    full = tmp_path / "full.sqlite3"
+    aggregate = event_pipeline.aggregate_ranges
+
+    def force_full(repository, scope, key, watermark, complete, dirty, stride, indexed):
+        return aggregate(repository, scope, key, watermark, complete, dirty, stride, indexed=False)
+
+    def timeline(store):
+        rows = store.db.execute("SELECT body FROM af_episode_versions ORDER BY event_id,version")
+        fields = {"available_at", "first_detection_available_at", "activated_available_at", "closed_available_at"}
+        return [{key: value for key, value in json.loads(row["body"]).items() if key not in fields} for row in rows]
+
+    with StateStore(incremental) as local, StateStore(full) as reference:
+        windows = load(local, 80)
+        load(reference, 80)
+        positives = {2, 3, 5, 6, 7, 26, 27, 54, 55, 72, 73}
+        negatives = {8, 9, 10, 11, 12, 28, 29, 30, 31, 32, 56, 57, 58, 59, 60}
+        initial = [observation(window, "AF_suspected" if i in positives else "non_AF_or_other")
+                   for i, window in enumerate(windows) if i in positives or i in negatives]
+        changes = [
+            (63, initial, False),
+            (74, [], False),
+            (79, [observation(windows[4], "AF_suspected"), observation(windows[53], "AF_suspected")], False),
+            (79, [observation(windows[4], "non_AF_or_other", revision="2",
+                              supersedes=observation(windows[4], "AF_suspected").observation_id)], False),
+            (79, [], True),
+        ]
+        sizes = []
+        for end, observations, complete in changes:
+            args = dict(until=windows[end].end, observations=observations, complete=complete)
+            report = replay_af(local, SCOPE, PROFILE, **args)
+            sizes.append(report["aggregated_windows"])
+            with monkeypatch.context() as patch:
+                patch.setattr(event_pipeline, "aggregate_ranges", force_full)
+                comparison = replay_af(reference, SCOPE, PROFILE, **args)
+            assert timeline(local) == timeline(reference)
+            assert report["episode_count"] == comparison["episode_count"]
+        assert sizes[0] == 64
+        assert sizes[1] < 20
+        assert sizes[2] < 40
+        assert sizes[3] < 20
+
+
+def test_aggregation_migration_preserves_legacy_episode_heads(tmp_path):
+    path = tmp_path / "previous.sqlite3"
+    with StateStore(path) as store:
+        windows = load(store, 4)
+        replay_af(store, SCOPE, PROFILE, observations=[observation(window, "AF_suspected") for window in windows[:2]])
+        original = events(store)
+        with store.transaction(write=True):
+            store.db.execute("DROP TABLE af_aggregation_boundaries")
+            store.db.execute("DROP TABLE af_episode_heads")
+            store.db.execute("DROP TABLE replay_source_releases")
+            store.db.execute("DELETE FROM schema_migrations WHERE version>=6")
+            store.db.execute("UPDATE state_repository_schema SET version=5")
+            store.db.execute("PRAGMA user_version=5")
+    with StateStore(path) as store:
+        assert store.db.execute("SELECT version FROM af_episode_heads").fetchone()[0] == original[0]["event_version"]
+        first = replay_af(store, SCOPE, PROFILE)
+        assert first["episode_versions_written"] == 0 and first["aggregated_windows"] == 4
+        assert replay_af(store, SCOPE, PROFILE)["aggregated_windows"] == 0
+        assert events(store) == original

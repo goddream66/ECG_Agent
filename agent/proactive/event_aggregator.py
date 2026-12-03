@@ -1,0 +1,114 @@
+"""AF support union, conservative continuity checks, and episode reconciliation."""
+
+from agent.schema import stable_id
+
+QUIET_BOUNDARY_INTERVAL = 16
+
+
+def build_drafts(assessments, *, step_by_window, watermark, complete=False):
+    if not assessments:
+        return []
+    drafts, _, _, _ = scan_drafts(
+        ((row, step_by_window[row["window_id"]]) for row in assessments),
+        first_window_id=assessments[0]["window_id"], watermark=watermark, complete=complete,
+    )
+    return drafts
+
+
+def scan_drafts(rows, *, first_window_id, watermark, complete=False, stop_before=None):
+    """Scan through a proven reset window, or finish the trailing draft at the watermark."""
+    episodes = []
+    boundaries = []
+    candidates, negatives = [], []
+    previous = None
+    previous_step = None
+    conflict_ids = []
+    latest_boundary = None
+    visited = 0
+    right = None
+
+    def flush(*, interrupted=False, complete=False, cutoff=watermark, interruption=None):
+        if candidates:
+            episodes.append({
+                "candidates": candidates.copy(), "negatives": negatives.copy(),
+                "interrupted": interrupted, "complete": complete, "cutoff": cutoff,
+                "conflicting_assessment_ids": conflict_ids.copy(),
+                "interruption": interruption,
+                "left_censored": candidates[0]["window_id"] == first_window_id,
+            })
+        candidates.clear()
+        negatives.clear()
+        conflict_ids.clear()
+
+    for row, step in rows:
+        visited += 1
+        had_candidates = bool(candidates)
+        discontinuous = previous is not None and (
+            row["gap"] or row["stream_key"] != previous["stream_key"]
+            or row["sample_start"] != previous["sample_start"] + previous_step
+            or row["start"] > previous["end"]
+        )
+        if discontinuous or row["status"] not in ("candidate", "not_candidate"):
+            flush(interrupted=True, cutoff=min(watermark, row["start"]), interruption={
+                "assessment_id": row["assessment_id"],
+                "reason": "stream_discontinuity" if discontinuous else row["reason"],
+            })
+        if row["status"] == "candidate" and candidates and row["start"] > candidates[-1]["end"]:
+            # A later positive cannot stabilize negative evidence overlapping its support.
+            negatives[:] = [item for item in negatives if item["end"] <= row["start"]]
+            flush(interrupted=True, cutoff=min(watermark, row["start"]))
+        if not candidates:
+            latest_boundary = row["end"]
+            if not boundaries or had_candidates or row["status"] == "candidate" or visited % QUIET_BOUNDARY_INTERVAL == 0:
+                boundaries.append(latest_boundary)
+            if stop_before is not None and stop_before(latest_boundary):
+                right = latest_boundary
+                break
+        if row["status"] == "candidate":
+            if negatives:
+                conflict_ids.extend(item["assessment_id"] for item in negatives)
+                negatives.clear()
+            candidates.append(row)
+        elif row["status"] == "not_candidate" and candidates:
+            negatives.append(row)
+        previous, previous_step = row, step
+    if right is None:
+        flush(complete=complete)
+    if latest_boundary is not None and latest_boundary != boundaries[-1]:
+        boundaries.append(latest_boundary)
+    return episodes, boundaries, right, visited
+
+
+def reconcile(scope, profile, drafts, heads):
+    """Retain anchor identities through splits and pick a stable merge survivor."""
+    assigned = set()
+    changes = []
+    for draft in drafts:
+        members = set(draft["member_windows"])
+        compatible = sorted(event_id for event_id, old in heads.items()
+                            if old["status"] not in ("superseded",)
+                            and old["anchor_window_id"] in members and event_id not in assigned)
+        related = sorted(event_id for event_id, old in heads.items()
+                         if old["status"] not in ("superseded", "retracted")
+                         and members.intersection(old["member_windows"]))
+        survivor = compatible[0] if compatible else None
+        anchor = heads[survivor]["anchor_window_id"] if survivor else draft["member_windows"][0]
+        event_id = survivor or stable_id("af-episode-v1", scope, profile.key, anchor)
+        previous = heads.get(event_id)
+        body = draft | {"event_id": event_id, "anchor_window_id": anchor,
+                        "merged_from_event_ids": sorted(set(compatible[1:]) | set(
+                            previous.get("merged_from_event_ids", ()) if previous else ()
+                        )),
+                        "split_from_event_ids": sorted(set(related) - set(compatible) - {event_id})
+                        if not survivor else previous.get("split_from_event_ids", [])}
+        changes.append(body)
+        assigned.add(event_id)
+        for merged in compatible[1:]:
+            changes.append(heads[merged] | {
+                "status": "superseded", "aggregation_status": "superseded", "reason": "merged_into_episode", "merged_into_event_id": event_id,
+            })
+            assigned.add(merged)
+    for event_id, old in heads.items():
+        if event_id not in assigned and old["status"] not in ("retracted", "superseded"):
+            changes.append(old | {"status": "retracted", "reason": "anchor_no_longer_effective"})
+    return changes

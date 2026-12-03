@@ -1,0 +1,207 @@
+{
+  "rule_set_id": "iridia_af_v1_rule_set",
+  "version": "1.0",
+  "rules": [
+    {
+      "rule_id": "RE_EVT_001",
+      "version": "1.0",
+      "enabled": true,
+      "condition": {
+        "all": [
+          {
+            "field": "event.status",
+            "operator": "eq",
+            "value": "active"
+          },
+          {
+            "field": "event.aggregation_status",
+            "operator": "in",
+            "value": [
+              "open",
+              "stable",
+              "provisional"
+            ]
+          },
+          {
+            "field": "event.has_effective_support",
+            "operator": "eq",
+            "value": true
+          },
+          {
+            "field": "event.has_conflict",
+            "operator": "eq",
+            "value": false
+          },
+          {
+            "field": "event.previous_status",
+            "operator": "in",
+            "value": [
+              "none",
+              "candidate"
+            ]
+          },
+          {
+            "field": "event.snapshot_projected",
+            "operator": "eq",
+            "value": true
+          }
+        ]
+      },
+      "action": "create_agent_task",
+      "task_intent": "review_af_episode"
+    },
+    {
+      "rule_id": "RE_EVT_002",
+      "version": "1.0",
+      "enabled": true,
+      "condition": {
+        "all": [
+          {
+            "field": "event.status",
+            "operator": "eq",
+            "value": "interrupted"
+          },
+          {
+            "field": "event.has_interruption_evidence",
+            "operator": "eq",
+            "value": true
+          }
+        ]
+      },
+      "action": "request_data_quality_review",
+      "task_intent": "investigate_data_gap"
+    },
+    {
+      "rule_id": "RE_EVT_003",
+      "version": "1.0",
+      "enabled": true,
+      "condition": {
+        "all": [
+          {
+            "field": "event.status",
+            "operator": "eq",
+            "value": "active"
+          },
+          {
+            "field": "event.aggregation_status",
+            "operator": "in",
+            "value": [
+              "open",
+              "stable",
+              "provisional"
+            ]
+          },
+          {
+            "field": "event.has_effective_support",
+            "operator": "eq",
+            "value": true
+          },
+          {
+            "field": "event.has_conflict",
+            "operator": "eq",
+            "value": false
+          },
+          {
+            "field": "event.previous_status",
+            "operator": "in",
+            "value": [
+              "closed",
+              "censored",
+              "interrupted"
+            ]
+          },
+          {
+            "field": "event.reason",
+            "operator": "eq",
+            "value": "reopen_after_late_evidence"
+          },
+          {
+            "field": "event.snapshot_projected",
+            "operator": "eq",
+            "value": true
+          }
+        ]
+      },
+      "action": "create_agent_task",
+      "task_intent": "review_reopened_af_episode"
+    },
+    {
+      "rule_id": "RE_EVT_004",
+      "version": "1.0",
+      "enabled": true,
+      "condition": {
+        "all": [
+          {
+            "field": "event.status",
+            "operator": "eq",
+            "value": "retracted"
+          }
+        ]
+      },
+      "action": "request_human_review",
+      "task_intent": "reconcile_retracted_af_episode"
+    },
+    {
+      "rule_id": "RE_EVT_005",
+      "version": "1.0",
+      "enabled": true,
+      "condition": {
+        "all": [
+          {
+            "field": "event.status",
+            "operator": "eq",
+            "value": "closed"
+          }
+        ]
+      },
+      "action": "no_action",
+      "task_intent": null
+    },
+    {
+      "rule_id": "RE_EVT_006",
+      "version": "1.0",
+      "enabled": true,
+      "condition": {
+        "all": [
+          {
+            "field": "event.status",
+            "operator": "eq",
+            "value": "censored"
+          }
+        ]
+      },
+      "action": "no_action",
+      "task_intent": null
+    },
+    {
+      "rule_id": "RE_TMP_001",
+      "version": "1.0",
+      "enabled": false
+    },
+    {
+      "rule_id": "RE_TMP_002",
+      "version": "1.0",
+      "enabled": false
+    },
+    {
+      "rule_id": "RE_TMP_003",
+      "version": "1.0",
+      "enabled": false
+    },
+    {
+      "rule_id": "RE_DQ_001",
+      "version": "1.0",
+      "enabled": false
+    },
+    {
+      "rule_id": "RE_DQ_002",
+      "version": "1.0",
+      "enabled": false
+    },
+    {
+      "rule_id": "RE_DQ_003",
+      "version": "1.0",
+      "enabled": false
+    }
+  ]
+}

@@ -94,3 +94,7 @@ python -m agent.cli --db runtime/state.sqlite3 monitor --patient p001 --stream l
 在 Hong 运行时，代码放在 `/home/gaojiajun/ECG_Agent`。原始数据、SQLite 数据库和实验输出放在 `/data/1shared/gaojiajun/ECG_Agent`，并用 `--db` 指定数据库路径。项目仓库为 [goddream66/ECG_Agent](https://github.com/goddream66/ECG_Agent)。
 
 信号接入在 `agent/data.py`，波形测量在 `agent/encoder.py`，主动监测在 `agent/proactive.py`，查询与证据验证在 `agent/core.py`，持久化在 `agent/state.py`。设计决策和后续验收见 [待细化设计](docs/待细化设计.md)。
+
+## 架构与设计对照
+
+[架构说明](docs/architecture.md) 对照 md 目录中的 13 份规范，列出了模块边界、规则回放和离线事件评价入口，以及真实数据验收前仍需核实的事项。

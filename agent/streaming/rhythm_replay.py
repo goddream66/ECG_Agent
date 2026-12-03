@@ -1,0 +1,98 @@
+"""Replay a separately checkpointed rhythm path from committed IRIDIA windows."""
+
+from bisect import bisect_right
+import json
+
+from agent.data.adapters import iridia_af as iridia
+from agent.processing.ecgfounder_model import ECGFounderModelManifest, ECGFounderRunner
+from agent.processing.ecgfounder_preprocessing import prepare_input
+from agent.processing.observations import RhythmObservation
+from agent.processing.quality import qualify
+from agent.repositories.af_repository import import_observation
+from agent.schema import shift, stable_id
+
+
+def replay_iridia_rhythm(store, record, scope, args, visible_until):
+    if args.lead != "I":
+        raise ValueError("the IRIDIA ECGFounder profile requires Lead I")
+    manifest = ECGFounderModelManifest.load(args.rhythm_model_manifest)
+    runner = ECGFounderRunner(manifest, args.rhythm_device)
+    segments = record.segments
+    starts = [start for start, _ in segments]
+    producer, version = runner.producer, runner.producer_version
+    model_provenance = runner.provenance
+    source = stable_id("iridia-rhythm-checkpoint", scope, record.checksum, producer, version)
+    cursor = store.checkpoint(scope, source)
+    report = {"producer": producer, "producer_version": version, "score_semantics": manifest.score_semantics,
+              "published": 0, "scored": 0, "failed": 0, "unavailable": 0, "awaiting_guard": False}
+    with iridia.open_waveforms(record) as datasets:
+        while True:
+            first_end = shift(args.start, (cursor + iridia.WINDOW_SAMPLES) / iridia.FS)
+            last_end = shift(args.start, visible_until / iridia.FS)
+            rows = store.record_windows(scope, record.record_id, first_end, last_end, limit=128)
+            if not rows:
+                return report
+            for row in rows:
+                window = json.loads(row["body"])
+                first = window["sample_start"]
+                end = window["sample_end"]
+                start_guard, end_guard = manifest.preprocessing.input_range(first)
+                segment_start, segment_end = segments[bisect_right(starts, first) - 1]
+                span_allowed = max(iridia.CALIBRATION_SAMPLES, segment_start) <= start_guard and end_guard <= segment_end
+                if span_allowed and end_guard > visible_until:
+                    report["awaiting_guard"] = True
+                    return report
+                fields = {
+                    "observation_id": stable_id("ecgfounder-af-rhythm", window["window_id"], producer, version),
+                    "window_id": window["window_id"], "producer": producer, "producer_version": version,
+                }
+                provenance = {
+                    "model": model_provenance, "window_sample_interval": [first, end],
+                    "requested_sample_interval": [start_guard, end_guard],
+                    "source_manifest_sha256": record.checksum,
+                }
+                if span_allowed:
+                    observation = score_window(record, datasets, runner, window, fields, provenance, start_guard, end_guard)
+                else:
+                    observation = RhythmObservation(
+                        **fields, quality="unknown", label="analysis_unavailable",
+                        provenance=provenance | {"reason": "guard_crosses_segment_or_calibration_boundary"},
+                    )
+                cursor = first + iridia.STRIDE_SAMPLES
+                with store.transaction(write=True):
+                    if store.checkpoint(scope, source) >= cursor:
+                        continue
+                    report["published"] += import_observation(store, scope, observation)
+                    store.advance(scope, source, cursor)
+                    if observation.score is not None:
+                        report["scored"] += 1
+                    elif observation.status == "failed":
+                        report["failed"] += 1
+                    else:
+                        report["unavailable"] += 1
+
+
+def score_window(record, datasets, runner, window, fields, provenance, start, stop):
+    spans = record.spans(start, stop)
+    provenance = provenance | {"source_spans": spans, "required_input_end_sample": stop}
+    if sum(span["stream_sample_end"] - span["stream_sample_start"] for span in spans) != stop - start:
+        raise ValueError("model input spans do not cover the declared guards")
+    samples = iridia.read_spans(datasets, spans, window["lead"])
+    calibrated, reason = qualify(samples, window["unit"])
+    if reason is not None:
+        return RhythmObservation(
+            **fields, quality="unusable", label="analysis_unavailable", required_input_end_sample=stop,
+            provenance=provenance | {"reason": reason},
+        )
+    try:
+        inputs = prepare_input(calibrated, runner.manifest.preprocessing)
+        score = runner.infer(inputs)
+    except (ValueError, RuntimeError, FloatingPointError) as exc:
+        return RhythmObservation(
+            **fields, quality="unknown", status="failed", required_input_end_sample=stop,
+            provenance=provenance | {"reason": "model_processing_failed", "error_type": type(exc).__name__},
+        )
+    return RhythmObservation(
+        **fields, quality="usable", score=score, score_semantics=runner.manifest.score_semantics,
+        required_input_end_sample=stop, provenance=provenance,
+    )

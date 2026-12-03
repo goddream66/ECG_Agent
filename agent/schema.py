@@ -92,6 +92,7 @@ class SignalWindow:
     source_spans: tuple[dict, ...] = ()
     grid_anchor: int = 0
     preceding_gap: tuple[int, int] | None = None
+    preceding_gap_basis: str | None = None
 
     def __post_init__(self):
         for field in ("patient_id", "stream_id", "record_id", "lead", "unit", "source_ref"):
