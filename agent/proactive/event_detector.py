@@ -31,6 +31,7 @@ class AFProfile:
     allowed_producers: tuple[tuple[str, str], ...] = ()
     temporal_cells: TemporalCellProfile | None = None
     af_burden: AFBurdenProfile | None = None
+    minimum_episode_duration_seconds: float = 0
 
     def __post_init__(self):
         if isinstance(self.temporal_cells, dict):
@@ -53,7 +54,7 @@ class AFProfile:
             if type(value) is not int or value < 1:
                 raise ValueError("confirmation counts must be positive integers")
         for value in (self.activation_seconds, self.termination_seconds, self.stability_seconds,
-                      self.allowed_lateness_seconds):
+                      self.allowed_lateness_seconds, self.minimum_episode_duration_seconds):
             if type(value) not in (float, int) or not isfinite(value) or value < 0:
                 raise ValueError("durations must be finite and nonnegative")
         for value in (self.activation_coverage, self.termination_coverage):
@@ -91,6 +92,10 @@ class AFProfile:
             settings.pop("allowed_producers")
         if self.temporal_cells is None:
             settings.pop("temporal_cells")
+        elif not self.temporal_cells.max_bridge_indeterminate_seconds:
+            settings["temporal_cells"].pop("max_bridge_indeterminate_seconds")
+        if not self.minimum_episode_duration_seconds:
+            settings.pop("minimum_episode_duration_seconds")
         if self.af_burden is None:
             settings.pop("af_burden")
         return stable_id(settings)

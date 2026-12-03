@@ -16,6 +16,7 @@ class TemporalCellProfile:
     probability_threshold: float | None = None
     calibration_id: str | None = None
     max_bridge_known_negative_seconds: float = 0
+    max_bridge_indeterminate_seconds: float = 0
 
     def __post_init__(self):
         if self.fusion == "calibrated_probability":
@@ -25,9 +26,10 @@ class TemporalCellProfile:
                 raise ValueError("calibrated fusion requires a frozen probability threshold and calibration ID")
         elif self.fusion != "vote" or self.probability_threshold is not None or self.calibration_id is not None:
             raise ValueError("vote fusion uses only the window-level evidence labels")
-        bridge = self.max_bridge_known_negative_seconds
-        if type(bridge) not in (int, float) or not isfinite(bridge) or bridge < 0 or bridge % CELL_SECONDS:
-            raise ValueError("known-negative bridge duration must be a nonnegative multiple of five seconds")
+        for kind, bridge in (("known-negative", self.max_bridge_known_negative_seconds),
+                             ("indeterminate", self.max_bridge_indeterminate_seconds)):
+            if type(bridge) not in (int, float) or not isfinite(bridge) or bridge < 0 or bridge % CELL_SECONDS:
+                raise ValueError(f"{kind} bridge duration must be a nonnegative multiple of five seconds")
 
 
 def fuse_cell(scope, profile, end, covering):

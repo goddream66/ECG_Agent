@@ -24,6 +24,7 @@ CONFIG_FIELDS = {
     "score_threshold", "activation_cells", "activation_seconds", "termination_cells", "termination_seconds",
     "known_negative_bridge_seconds",
 }
+OPTIONAL_CONFIG_FIELDS = {"activation_coverage", "indeterminate_bridge_seconds", "minimum_episode_duration_seconds"}
 EXPERIMENT_FIELDS = {"dataset_version", "split_id", "split_sha256", "model_sha256", "capture_policy"}
 
 
@@ -67,14 +68,19 @@ class CaptureFile:
 
 
 def make_profile(config):
-    if config.keys() != CONFIG_FIELDS:
+    if not CONFIG_FIELDS <= config.keys() <= CONFIG_FIELDS | OPTIONAL_CONFIG_FIELDS:
         raise ValueError("invalid temporal policy fields")
     return AFProfile(
         "offline-af-benchmark", "1", config["activation_cells"], config["activation_seconds"],
         config["termination_cells"], config["termination_seconds"], 0,
         mode="score", producer="captured-model", producer_version="1", score_semantics="af_logit",
         score_threshold=config["score_threshold"],
-        temporal_cells={"max_bridge_known_negative_seconds": config["known_negative_bridge_seconds"]},
+        activation_coverage=config.get("activation_coverage", 1.0),
+        minimum_episode_duration_seconds=config.get("minimum_episode_duration_seconds", 0),
+        temporal_cells={
+            "max_bridge_known_negative_seconds": config["known_negative_bridge_seconds"],
+            "max_bridge_indeterminate_seconds": config.get("indeterminate_bridge_seconds", 0),
+        },
     )
 
 
@@ -110,10 +116,10 @@ def prediction_record(record, config):
         assessment = assess(window, scores, profile)
         for cell_end in (start + STRIDE_SAMPLES, end):
             cells.setdefault(cell_end, []).append(assessment)
-    return summarize_cells(record, config, profile, scope, cells)
+    return summarize_cells(record, profile, scope, cells)
 
 
-def summarize_cells(record, config, profile, scope, cells):
+def summarize_cells(record, profile, scope, cells):
     watermark = shift(ORIGIN, record["visible_until_sample"] / FS)
     fused = [fuse_cell(scope, profile, shift(ORIGIN, end / FS), cells[end]) | {"cell_version": 1}
              for end in sorted(cells)]
@@ -122,7 +128,8 @@ def summarize_cells(record, config, profile, scope, cells):
         drafts, _, _, _ = scan_drafts(
             ((aggregation_row(row), row["stride_samples"]) for row in fused),
             first_window_id=fused[0]["cell_id"], watermark=watermark, complete=True,
-            known_negative_bridge=config["known_negative_bridge_seconds"],
+            known_negative_bridge=profile.temporal_cells.max_bridge_known_negative_seconds,
+            indeterminate_bridge=profile.temporal_cells.max_bridge_indeterminate_seconds,
         )
         for episode in evaluate_drafts(drafts, profile, watermark=watermark, complete=True):
             if episode["activation_assessment"]["satisfied"]:
@@ -155,7 +162,7 @@ def select_config(capture, candidates, iou_threshold):
     scores = []
     patients = set()
     for config in candidates:
-        key = stable_id(config)
+        key = make_profile(config).key
         if key in identities:
             raise ValueError("duplicate candidate configuration")
         identities.add(key)

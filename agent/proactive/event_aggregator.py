@@ -16,11 +16,13 @@ def build_drafts(assessments, *, step_by_window, watermark, complete=False):
     return drafts
 
 
-def scan_drafts(rows, *, first_window_id, watermark, complete=False, stop_before=None, known_negative_bridge=0):
+def scan_drafts(rows, *, first_window_id, watermark, complete=False, stop_before=None,
+                known_negative_bridge=0, indeterminate_bridge=0):
     """Scan through a proven reset window, or finish the trailing draft at the watermark."""
     episodes = []
     boundaries = []
     candidates, negatives, bridged = [], [], []
+    pending_indeterminate, bridged_indeterminate = [], []
     previous = None
     previous_step = None
     conflict_ids = []
@@ -33,6 +35,7 @@ def scan_drafts(rows, *, first_window_id, watermark, complete=False, stop_before
         if candidates:
             episodes.append({
                 "candidates": candidates.copy(), "negatives": negatives.copy(), "bridged": bridged.copy(),
+                "bridged_indeterminate": bridged_indeterminate.copy(),
                 "interrupted": interrupted, "complete": complete, "cutoff": cutoff,
                 "conflicting_assessment_ids": conflict_ids.copy(),
                 "interruption": interruption, "flush_position": visited,
@@ -41,7 +44,20 @@ def scan_drafts(rows, *, first_window_id, watermark, complete=False, stop_before
         candidates.clear()
         negatives.clear()
         bridged.clear()
+        bridged_indeterminate.clear()
+        pending_indeterminate.clear()
         conflict_ids.clear()
+
+    def interrupt(row, *, discontinuous=False):
+        reason = "stream_discontinuity" if discontinuous else row["reason"]
+        evidence = {"assessment_id": row["assessment_id"], "reason": reason}
+        if "cell_id" in row:
+            evidence.update(cell_id=row["cell_id"], cell_version=row["cell_version"], cell_state=row["state"])
+            if discontinuous and previous["end"] < row["start"]:
+                evidence.update(kind="unobservable", interval=[previous["end"], row["start"]])
+            elif row["state"] in ("unobservable", "indeterminate"):
+                evidence.update(kind=row["state"], interval=[row["start"], row["end"]])
+        flush(interrupted=True, cutoff=min(watermark, row["start"]), interruption=evidence)
 
     for row, step in rows:
         visited += 1
@@ -53,19 +69,22 @@ def scan_drafts(rows, *, first_window_id, watermark, complete=False, stop_before
             or row["sample_start"] != previous["sample_start"] + previous_step
             or row["start"] > previous["end"]
         )
+        if (indeterminate_bridge and candidates and not negatives and not discontinuous
+                and row.get("state") == "indeterminate"
+                and seconds(candidates[-1]["end"], row["end"]) <= indeterminate_bridge):
+            pending_indeterminate.append(row)
+            previous, previous_step = row, step
+            continue
+        joins_indeterminate = bool(pending_indeterminate and row["status"] == "candidate" and not discontinuous)
+        if pending_indeterminate:
+            if joins_indeterminate:
+                bridged_indeterminate.extend(pending_indeterminate)
+                pending_indeterminate.clear()
+            else:
+                interrupt(pending_indeterminate[0])
         if discontinuous or row["status"] not in ("candidate", "not_candidate"):
-            interruption = {"assessment_id": row["assessment_id"],
-                            "reason": "stream_discontinuity" if discontinuous else row["reason"]}
-            if "cell_id" in row:
-                interruption.update(cell_id=row["cell_id"], cell_version=row["cell_version"], cell_state=row["state"])
-                if discontinuous and previous["end"] < row["start"]:
-                    interruption.update(kind="unobservable", interval=[previous["end"], row["start"]])
-                elif row["state"] == "unobservable":
-                    interruption.update(kind="unobservable", interval=[row["start"], row["end"]])
-                elif row["state"] == "indeterminate":
-                    interruption.update(kind="indeterminate", interval=[row["start"], row["end"]])
-            flush(interrupted=True, cutoff=min(watermark, row["start"]), interruption=interruption)
-        if row["status"] == "candidate" and candidates and row["start"] > candidates[-1]["end"]:
+            interrupt(row, discontinuous=discontinuous)
+        if row["status"] == "candidate" and candidates and row["start"] > candidates[-1]["end"] and not joins_indeterminate:
             gap_start = candidates[-1]["end"]
             if negatives and seconds(gap_start, row["start"]) <= known_negative_bridge:
                 bridged.extend(negatives)
@@ -90,7 +109,10 @@ def scan_drafts(rows, *, first_window_id, watermark, complete=False, stop_before
             negatives.append(row)
         previous, previous_step = row, step
     if right is None:
-        flush(complete=complete)
+        if pending_indeterminate:
+            interrupt(pending_indeterminate[0])
+        else:
+            flush(complete=complete)
         if complete and episodes and episodes[-1]["interrupted"]:
             episodes[-1]["interrupted_at_tail"] = last_observable_position < episodes[-1]["flush_position"]
     if latest_boundary is not None and latest_boundary != boundaries[-1]:

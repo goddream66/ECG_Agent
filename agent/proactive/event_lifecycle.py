@@ -52,8 +52,9 @@ def lifecycle(candidates, negative, *, interrupted, complete, watermark, profile
     support = union((item["start"], item["end"]) for item in candidates)
     start, end = support[0][0], support[-1][1]
     duration = sum(seconds(left, right) for left, right in support)
+    minimum_duration = profile.minimum_episode_duration_seconds
     enough = (
-        len(candidates) >= profile.activation_windows and duration >= profile.activation_seconds
+        len(candidates) >= profile.activation_windows and duration >= max(profile.activation_seconds, minimum_duration)
         and duration / seconds(start, end) >= profile.activation_coverage and not conflict
     )
     assessment = termination_assessment(negative, end, watermark, profile)
@@ -71,8 +72,11 @@ def lifecycle(candidates, negative, *, interrupted, complete, watermark, profile
         "status": status, "reason": reason, "support_intervals": support,
         "supported_duration_seconds": duration, "start": start, "end": end,
         "pending_end": bool(enough and termination and status == "active"),
-        "activation_assessment": {"satisfied": enough, "unique_windows": len(candidates),
-                                  "conflicting": conflict},
+        "activation_assessment": {
+            "satisfied": enough, "unique_windows": len(candidates), "conflicting": conflict,
+            **({"minimum_episode_duration_seconds": minimum_duration,
+                "minimum_episode_duration_satisfied": duration >= minimum_duration} if minimum_duration else {}),
+        },
         "termination_assessment": assessment,
         "termination_intervals": termination,
         "termination_boundary": [end, termination[0][0]] if termination_ok else None,
@@ -124,7 +128,8 @@ def episode_evidence(draft, decision, profile):
         }
     termination = [row for row in draft["negatives"] if row["revision_id"] in termination_ids]
     bridged = draft["bridged"]
-    cells = [*candidates, *bridged, *termination]
+    uncertain = draft.get("bridged_indeterminate", ())
+    cells = [*candidates, *bridged, *uncertain, *termination]
     members = list(dict.fromkeys(window for row in candidates for window in row["support_window_ids"]))
     decision["activation_assessment"].update(unique_windows=len(members), positive_cell_count=len(candidates))
     assessment_ids = list(dict.fromkeys(item for row in cells for item in row["source_assessment_ids"]))
@@ -144,6 +149,11 @@ def episode_evidence(draft, decision, profile):
         ],
         "bridged_known_negative_intervals": union((row["start"], row["end"]) for row in bridged),
         "bridged_cell_revision_ids": [row["revision_id"] for row in bridged],
+        **({
+            "continuity_status": "uncertain_gap",
+            "bridged_indeterminate_intervals": union((row["start"], row["end"]) for row in uncertain),
+            "bridged_indeterminate_cell_revision_ids": [row["revision_id"] for row in uncertain],
+        } if uncertain else {}),
     }
 
 

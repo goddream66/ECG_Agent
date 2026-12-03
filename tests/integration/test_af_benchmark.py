@@ -5,7 +5,7 @@ import sqlite3
 import pytest
 
 from agent.data.assets import sha256
-from agent.evaluation.af_benchmark import held_out_report, load_frozen, select_config
+from agent.evaluation.af_benchmark import held_out_report, load_frozen, prediction_record, select_config
 from agent.evaluation.capture_checkpoint import CaptureCheckpoint
 from agent.evaluation.window_metrics import count_windows, summarize_windows
 from agent.schema import encode
@@ -140,3 +140,24 @@ def test_window_metrics_keep_abstentions_and_exclude_boundary_and_censored_windo
     assert stats["coverage"] == 3 / 5
     assert stats["sensitivity_on_scored_windows"] == 1
     assert stats["sensitivity_including_af_abstention"] == 0.5
+
+def test_benchmark_bridges_only_bounded_indeterminate_runs_and_checks_minimum_support():
+    record = {
+        "record_id": "fixture", "patient_id": "patient", "visible_until_sample": 10000,
+        "benchmark_mask": [[0, 50]], "references": [],
+        "windows": [
+            {"sample_start": i * 1000, "segment": 0, "raw_quality": "usable",
+             "score": score, "required_input_end_sample": (i + 2) * 1000}
+            for i, score in enumerate((-1, -1, 1, 1, -1, 1, 1, -1, -1))
+        ],
+    }
+    settings = {"activation_cells": 1, "activation_seconds": 5, "termination_cells": 2, "termination_seconds": 10,
+                "score_threshold": 0, "known_negative_bridge_seconds": 0, "activation_coverage": 0.5}
+    assert len(prediction_record(record, settings)["predictions"]) == 2
+    settings["indeterminate_bridge_seconds"] = 5
+    assert len(prediction_record(record, settings)["predictions"]) == 2
+    settings["indeterminate_bridge_seconds"] = 10
+    episode, = prediction_record(record, settings)["predictions"]
+    assert episode["intervals"] == [[15, 20], [30, 35]]
+    settings["minimum_episode_duration_seconds"] = 11
+    assert not prediction_record(record, settings)["predictions"]

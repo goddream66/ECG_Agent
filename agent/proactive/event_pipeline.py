@@ -156,6 +156,7 @@ def aggregate_ranges(repository, scope, key, watermark, complete, dirty, stride,
                 scan_rows, first_window_id=first["id"], watermark=watermark, complete=complete,
                 stop_before=stopped_at if indexed and not complete else None,
                 known_negative_bridge=cells.max_bridge_known_negative_seconds if cells else 0,
+                indeterminate_bridge=cells.max_bridge_indeterminate_seconds if cells else 0,
             )
         yield left, right, drafts, boundaries, visited
         if right is None:

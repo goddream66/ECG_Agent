@@ -542,7 +542,7 @@ def test_unobservable_fragment_links_survive_incremental_replay_and_clear_after_
 def test_physical_gap_with_no_cells_preserves_separate_af_fragments(tmp_path):
     with StateStore(tmp_path / "physical-gap.sqlite3") as store:
         first, second = load(store, 2)
-        profile = replace(PROFILE, activation_windows=1, activation_seconds=5, temporal_cells={})
+        profile = replace(PROFILE, activation_windows=1, activation_seconds=5, temporal_cells={"max_bridge_indeterminate_seconds": 20})
         engine = ProactiveEngine(store, MonitoringProfile(stride_seconds=5))
         after = replace(second, sample_start=25 * 125)
         engine.ingest(after, source="test", cursor=after.sample_start + 625)
@@ -587,6 +587,45 @@ def test_legacy_temporal_profiles_rebuild_gap_evidence_through_worker(tmp_path):
         assert right_after["event_version"] > right["event_version"]
         assert af_worker.drain_af_work(store, SCOPE)["episode_versions_written"] == 0
 
+
+def test_indeterminate_bridge_preserves_support_and_refreshes_after_late_abstention(tmp_path):
+    with StateStore(tmp_path / "uncertain-bridge.sqlite3") as store:
+        windows = load(store, 9)
+        profile = replace(PROFILE, activation_windows=1, activation_seconds=5, activation_coverage=0.5,
+                          minimum_episode_duration_seconds=10,
+                          temporal_cells={"max_bridge_indeterminate_seconds": 10})
+        positive = {2, 3, 5, 6}
+        items = [
+            observation(window, "AF_suspected" if i in positive else "non_AF_or_other")
+            for i, window in enumerate(windows)
+        ]
+        replay_af(store, SCOPE, profile, observations=items[:5], until=windows[4].end)
+        early, = events(store)
+        assert early["supported_duration_seconds"] == 5
+        assert not early["activation_assessment"]["satisfied"]
+        assert early["termination_boundary"] is None
+        replay_af(store, SCOPE, profile, observations=items[5:])
+        merged, = events(store)
+        assert merged["event_id"] == early["event_id"]
+        assert merged["continuity_status"] == "uncertain_gap"
+        assert merged["bridged_indeterminate_intervals"] == [[shift(START, 20), shift(START, 30)]]
+        assert len(merged["bridged_indeterminate_cell_revision_ids"]) == 2
+        assert merged["supported_duration_seconds"] == 10 and merged["activation_assessment"]["satisfied"]
+        assert merged["support_intervals"] == [
+            [shift(START, 15), shift(START, 20)], [shift(START, 30), shift(START, 35)],
+        ]
+        assert not merged["termination_boundary"]
+        assert replay_af(store, SCOPE, profile)["episode_versions_written"] == 0
+
+        abstentions = [
+            observation(windows[i], "analysis_unavailable", revision="2", supersedes=items[i].observation_id)
+            for i in (3, 4)
+        ]
+        replay_af(store, SCOPE, profile, observations=abstentions)
+        left, right = events(store)
+        assert "bridged_indeterminate_intervals" not in left and "bridged_indeterminate_intervals" not in right
+        assert left["end"] < right["start"]
+        assert events(store, merged["available_at"]) == [merged]
 
 def test_known_negative_bridge_counts_only_positive_cells(tmp_path):
     with StateStore(tmp_path / "cell-bridge.sqlite3") as store:

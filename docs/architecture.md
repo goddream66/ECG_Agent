@@ -72,7 +72,7 @@
 
 - IRIDIA-AF 的 AF Profile 增加可选 `temporal_cells`。空对象启用投票，`fusion` 设为 `calibrated_probability` 时还需明确 `calibration_id` 和 `probability_threshold`。后者使用固定生产者的 `af_probability`。仅建议将已经在验证集完成校准的分数用于该模式。
 - 在 10 秒窗、5 秒步长下，每个合格窗口只给完整覆盖的两个 5 秒 Cell 提供证据。平票记为不确定。迟到证据只改写所影响的 Cell 版本，Episode 聚合从已记录分界局部重算。已有窗口模式的 Profile 保持可重放。
-- 启用 Cell 时，原 `activation_windows` 和 `termination_windows` 参数以确认 Cell 数解释，秒数参数继续约束时长。默认任何间隔都不桥接。`max_bridge_known_negative_seconds` 可明确放开已知阴性桥接。桥接时长从阳性支持中扣除。不确定、不可观察和跨段间隔始终切断。
+- 启用 Cell 时，原 `activation_windows` 和 `termination_windows` 参数以确认 Cell 数解释，秒数参数继续约束时长。默认任何间隔都不桥接。`max_bridge_known_negative_seconds` 可明确放开已知阴性桥接。`max_bridge_indeterminate_seconds` 可单独放开两侧均有阳性证据的短不确定间隔。桥接按类型保留区间和证据版本，均不计入阳性支持时长。不可观测和跨段间隔始终切断。`minimum_episode_duration_seconds` 按阳性支持并集验收，开启桥接时还须满足 `activation_coverage`。
 - `af-cells` 按患者、监测流、Profile ID/版本、事件水位和可用时间查询具体决策。Episode 记录阳性 Cell 版本与对应窗口，终止和桥接记录也保留来源。边界语义为 `temporal_cell_support`。
 
 - 离线入口 python -m agent.evaluation.patient_split 根据官方元数据和 ECG 标注生成版本化 split_manifest.csv。比例和种子由实验明确传入。按患者分组，按事件数顺序平衡分配，并记录患者数、多记录患者数、事件数和输入哈希。运行时接入和回放不读取该清单。

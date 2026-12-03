@@ -26,6 +26,7 @@ def af(scope, row, time_domain):
         *row.get("candidate_ids", ()), *row.get("assessment_ids", ()),
         *(cell["revision_id"] for cell in row.get("positive_cells", ())),
         *row.get("bridged_cell_revision_ids", ()),
+        *row.get("bridged_indeterminate_cell_revision_ids", ()),
         *row.get("termination_assessment", {}).get("cell_revision_ids", ()),
         *([interruption["assessment_id"]] if interruption.get("assessment_id") else ()),
     )))
