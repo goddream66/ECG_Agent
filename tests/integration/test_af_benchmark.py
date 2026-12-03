@@ -1,9 +1,12 @@
+from contextlib import closing
 import json
+import sqlite3
 
 import pytest
 
 from agent.data.assets import sha256
 from agent.evaluation.af_benchmark import held_out_report, load_frozen, select_config
+from agent.evaluation.capture_checkpoint import CaptureCheckpoint
 from agent.schema import encode
 
 
@@ -60,3 +63,53 @@ def test_validation_freeze_rejects_other_protocols_and_overlapping_patients(tmp_
     freeze.write_text(json.dumps(result | {"iou_threshold": 0.9}), encoding="utf-8")
     with pytest.raises(ValueError, match="checksum"):
         load_frozen(freeze)
+
+
+def test_capture_checkpoint_resumes_and_publishes_records_in_split_order(tmp_path, monkeypatch):
+    destination = tmp_path / "validation.jsonl"
+    header = {"split": "validation"}
+    records = ["a", "b"]
+
+    def item(identity):
+        return {"record_id": identity, "record_manifest_sha256": identity + "-source", "windows": [0, 1]}
+
+    with closing(CaptureCheckpoint(destination, header, records)) as partial:
+        partial.save(item("b"))
+        with pytest.raises(ValueError, match="not completed a"):
+            partial.finish()
+    assert not destination.exists()
+    receipt = destination.with_suffix(".jsonl.complete.json")
+    assert not receipt.exists()
+    with pytest.raises(ValueError, match="different model"):
+        CaptureCheckpoint(destination, header | {"model_sha256": "different"}, records)
+    with closing(CaptureCheckpoint(destination, header, records)) as resumed:
+        assert resumed.contains("b", "b-source")
+        assert not resumed.contains("a", "a-source")
+        with pytest.raises(ValueError, match="source manifest changed"):
+            resumed.contains("b", "different")
+        resumed.save(item("a"))
+        original_publish = resumed.publish
+
+        def interrupt_after_output(temporary, digest, counts):
+            from agent.evaluation.capture_checkpoint import commit_file
+
+            commit_file(temporary, resumed.output)
+            raise InterruptedError
+
+        monkeypatch.setattr(resumed, "publish", interrupt_after_output)
+        with pytest.raises(InterruptedError):
+            resumed.finish()
+        rows = [json.loads(line) for line in destination.read_bytes().splitlines()]
+        assert rows == [header, item("a"), item("b")]
+        assert not receipt.exists()
+        monkeypatch.setattr(resumed, "publish", original_publish)
+        assert resumed.finish() == {"records": 2, "windows": 4}
+        assert json.loads(receipt.read_bytes()) == {
+            "sha256": sha256(destination), "counts": {"records": 2, "windows": 4},
+        }
+        assert resumed.finish() == {"records": 2, "windows": 4}
+    with sqlite3.connect(destination.with_suffix(".jsonl.progress.sqlite3")) as db:
+        db.execute("UPDATE records SET payload = ? WHERE id = ?", (b"corrupt", "b"))
+    with closing(CaptureCheckpoint(destination, header, records)) as resumed:
+        with pytest.raises(ValueError, match="checkpoint checksum changed"):
+            resumed.contains("b", "b-source")

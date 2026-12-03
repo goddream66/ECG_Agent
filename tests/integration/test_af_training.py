@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from agent.data.assets import sha256
+from agent.evaluation import capture_af
 from agent.evaluation.patient_split import main as split_main
 from agent.processing.ecgfounder_model import ECGFounderModelManifest, ECGFounderRunner
 from agent.training import train_af_head
@@ -61,3 +62,22 @@ def test_training_exports_replay_artifact_and_does_not_read_test_waveform(tmp_pa
     assert {row["split"] for row in rows} == {"train", "validation"}
     assert held_out not in {row["record_id"] for row in rows}
     assert Path(report["model_manifest"]).is_file()
+
+    capture = tmp_path / "validation.jsonl"
+    command = [
+        "--metadata", str(metadata), "--records", str(tmp_path), "--split-manifest", str(split),
+        "--model-manifest", str(output / "model_manifest.json"), "--output", str(capture),
+        "--split", "validation", "--batch-size", "4", "--inference-threads", "1",
+        "--annotation-tolerance-seconds", "1",
+    ]
+    assert capture_af.main([*command, "--workers", "2"]) == 0
+    result = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert result["records"] == 1 and result["windows"] == 17
+    digest = sha256(capture)
+
+    def unexpected_capture(*_):
+        pytest.fail("resume recalculated a complete record")
+
+    monkeypatch.setattr(capture_af, "capture_record", unexpected_capture)
+    assert capture_af.main(command) == 0
+    assert sha256(capture) == digest

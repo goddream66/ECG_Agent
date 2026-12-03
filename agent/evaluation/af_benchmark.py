@@ -1,11 +1,11 @@
 """Offline AF cohort threshold selection and held-out scoring."""
 
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path
 
 from agent.data.adapters.iridia_af import FS, STRIDE_SAMPLES, WINDOW_SAMPLES
-from agent.data.assets import sha256
 from agent.proactive.event_aggregator import scan_drafts
 from agent.proactive.event_detector import AFProfile, assess
 from agent.proactive.event_lifecycle import evaluate_drafts
@@ -25,20 +25,43 @@ CONFIG_FIELDS = {
 EXPERIMENT_FIELDS = {"dataset_version", "split_id", "split_sha256", "model_sha256", "capture_policy"}
 
 
-def load_capture(path, expected_split):
-    path = Path(path)
-    receipt = json.loads(path.with_suffix(path.suffix + ".complete.json").read_text(encoding="utf-8"))
-    if receipt.get("sha256") != sha256(path):
-        raise ValueError("benchmark capture is incomplete or its checksum has changed")
-    with path.open(encoding="utf-8") as file:
-        header = json.loads(file.readline())
-        records = [json.loads(line) for line in file if line.strip()]
-    if (header.get("schema_version") != "1.0" or header.get("split") != expected_split
-        or not EXPERIMENT_FIELDS <= header.keys() or not records
-        or receipt.get("counts", {}).get("records") != len(records)
-        or any(record.get("split") != expected_split for record in records)):
-        raise ValueError(f"expected a nonempty {expected_split} cohort capture")
-    return header, records
+class CaptureFile:
+    def __init__(self, path, expected_split):
+        self.path = Path(path)
+        self.split = expected_split
+        receipt = self.path.with_suffix(self.path.suffix + ".complete.json")
+        self.receipt = json.loads(receipt.read_text(encoding="utf-8"))
+        self.checksum = self.receipt["sha256"]
+        with self.path.open("rb") as file:
+            self.header_line = file.readline()
+            self.header = json.loads(self.header_line)
+        if (self.header.get("schema_version") != "1.0" or self.header.get("split") != self.split
+                or not EXPERIMENT_FIELDS <= self.header.keys()):
+            raise ValueError(f"expected a {self.split} cohort capture")
+
+    def records(self):
+        """Check the receipt against the same bytes being scored, one record at a time."""
+        count = windows = 0
+        with self.path.open("rb") as file:
+            line = file.readline()
+            if line != self.header_line:
+                raise ValueError("benchmark capture header changed")
+            digest = sha256(line)
+            for line in file:
+                digest.update(line)
+                if not line.strip():
+                    continue
+                record = json.loads(line)
+                if record.get("split") != self.split:
+                    raise ValueError(f"expected a {self.split} cohort capture")
+                count += 1
+                windows += len(record["windows"])
+                yield record
+        if digest.hexdigest() != self.checksum:
+            raise ValueError("benchmark capture is incomplete or its checksum has changed")
+        counts = self.receipt["counts"]
+        if not count or counts["records"] != count or ("windows" in counts and counts["windows"] != windows):
+            raise ValueError("capture record or window count differs from the receipt")
 
 
 def make_profile(config):
@@ -123,17 +146,19 @@ def seconds_intervals(intervals):
 
 
 def select_config(capture, candidates, iou_threshold):
-    header, records = load_capture(capture, "validation")
+    validation = CaptureFile(capture, "validation")
     if not candidates:
         raise ValueError("provide prespecified temporal aggregation candidates")
     identities = set()
     scores = []
+    patients = set()
     for config in candidates:
         key = stable_id(config)
         if key in identities:
             raise ValueError("duplicate candidate configuration")
         identities.add(key)
-        metrics = score_records((prediction_record(item, config) for item in records), iou_threshold)
+        metrics = score_records((prediction_record(item, config) for item in validation.records()), iou_threshold)
+        patients.update(row["patient_id"] for row in metrics["record_metrics"])
         if metrics["tp"] + metrics["fn"] == 0:
             raise ValueError("validation requires uncensored, independently observable AF reference episodes")
         compact = {name: metrics[name] for name in ("event_f1", "event_ppv", "event_sensitivity", "false_events_per_hour")}
@@ -142,11 +167,10 @@ def select_config(capture, candidates, iou_threshold):
         -row["metrics"]["event_f1"], row["metrics"]["false_events_per_hour"], stable_id(row["config"]),
     ))
     frozen = {
-        "schema_version": "1.0", "experiment": {key: header[key] for key in EXPERIMENT_FIELDS},
+        "schema_version": "1.0", "experiment": {key: validation.header[key] for key in EXPERIMENT_FIELDS},
         "selection_criterion": "validation_event_f1_then_false_events_per_hour",
-        "validation_capture_sha256": sha256(capture), "iou_threshold": iou_threshold,
-        "selected": selected, "candidates": scores,
-        "validation_patients": sorted({row["patient_id"] for row in records}),
+        "validation_capture_sha256": validation.checksum, "iou_threshold": iou_threshold,
+        "selected": selected, "candidates": scores, "validation_patients": sorted(patients),
     }
     return frozen | {"protocol_sha256": stable_id(frozen)}
 
@@ -161,18 +185,25 @@ def load_frozen(path):
 
 
 def held_out_report(capture, frozen, *, bootstrap_iterations=1000, seed=0):
-    header, records = load_capture(capture, "test")
+    test = CaptureFile(capture, "test")
+    header = test.header
     if {key: header[key] for key in EXPERIMENT_FIELDS} != frozen["experiment"]:
         raise ValueError("test capture does not match the frozen model, cohort split and capture policy")
     if header.get("protocol_sha256") != frozen["protocol_sha256"]:
         raise ValueError("the test capture was not bound to this protocol before score acquisition")
-    if set(frozen["validation_patients"]).intersection(row["patient_id"] for row in records):
-        raise ValueError("the held-out cohort overlaps validation patients")
+    validation_patients = set(frozen["validation_patients"])
     selected = frozen["selected"]["config"]
-    report = score_records((prediction_record(item, selected) for item in records), frozen["iou_threshold"],
-                           bootstrap_iterations=bootstrap_iterations, seed=seed)
+
+    def predictions():
+        for item in test.records():
+            if item["patient_id"] in validation_patients:
+                raise ValueError("the held-out cohort overlaps validation patients")
+            yield prediction_record(item, selected)
+
+    report = score_records(predictions(), frozen["iou_threshold"], bootstrap_iterations=bootstrap_iterations,
+                           seed=seed)
     return report | {
-        "selection_protocol_sha256": frozen["protocol_sha256"], "test_capture_sha256": sha256(capture),
+        "selection_protocol_sha256": frozen["protocol_sha256"], "test_capture_sha256": test.checksum,
         "validation_capture_sha256": frozen["validation_capture_sha256"],
         "latency_status": "not_measured_offline_batch_capture",
     }
