@@ -100,6 +100,7 @@ python -m agent.cli rehab-judge-run --help
 | `python -m agent.evaluation.af_benchmark compare-aggregation --help` | 同一份绑定冻结协议的测试捕获。共用窗级分数和时间阈值，比较窗口时间并集与 Temporal Cell，输出各自窗级、事件级指标和覆盖。 |
 | `python -m agent.evaluation.af_latency --screening fusion --compare-screening ...` | 一次回放后的原始已提交窗口证据。按同一测试范围对 RR、ECGFounder 和 OR 评分，同时保存三个生产者版本、原始观察 ID 及保护区水位。 |
 | `python -m agent.evaluation.agent_questions --help` | E3 冻结的独立 SQLite 备份和 JSON 协议。输入快照只读，通过 `--scratch-dir` 指向允许写入的临时工作目录。输出事实、引用和工具轨迹的评分，支持模板和模型路由条件、重复次数与按题的全通过率。 |
+| `python -m agent.evaluation.generate_question_cases --help` | 从 SQLite 备份中的原始已提交窗按患者和固定种子抽取问答，自动生成截止时间前后的正负对照，并绑定快照校验值。 |
 | `python -m agent.evaluation.rehab_reviews --help` | E4 已封存的 V1/V2 报告与人工标注的条款适用范围。输出检索召回、场景错配及盲审样例。给盲审人员提供候选文件和对应报告，条件对照键独立保存。 |
 
 E3 协议版本为 `ecg-agent-qa-1`，顶层字段为 `schema_version`、`snapshot_sha256`、`cases`。每个病例需声明 `case_id`、`question_group`、`split`、`patient`、`stream`、`question`、`intent`、`status`、`parameters`、`facts`、`allowed_tools`。参数中必须提供 `until` 和 `available_by`。事实检查用 JSON Pointer 和期望值，可指定数值的 `absolute_tolerance`。建议同时提供 `required_tools` 和 `required_evidence`。 [评分实现](../../agent/evaluation/agent_questions.py) · [测试病例](../../tests/integration/test_af_events.py)

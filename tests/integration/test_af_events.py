@@ -345,6 +345,7 @@ def test_rule_alert_request_is_applied_once_by_lifecycle(tmp_path):
 def test_ask_composes_verified_trends_and_rejects_model_scope_overrides(tmp_path, capsys):
     from agent.data.assets import sha256
     from agent.evaluation.agent_questions import evaluate_questions, main as eval_main
+    from agent.evaluation.generate_question_cases import generate_question_protocol
     from agent.reviews.measurement_revision import MeasurementRevisionService
 
     db = tmp_path / "ask.sqlite3"
@@ -411,6 +412,11 @@ def test_ask_composes_verified_trends_and_rejects_model_scope_overrides(tmp_path
     assert metrics["all_repetitions_pass_rate"] == 1 and metrics["attempts"] == 2
     assert not metrics["failure_counts"]
     assert sha256(snapshot) == digest
+    generated = generate_question_protocol(snapshot, {SCOPE[0]: "test"}, windows_per_patient=2, seed=19)
+    generated_metrics, generated_traces = evaluate_questions(snapshot, generated, split="test")
+    assert len(generated["cases"]) == 4
+    assert not any(trace["failures"] for trace in generated_traces)
+    assert generated_metrics["template"]["attempt_pass_rate"] == 1
     duplicate = case | {"case_id": "other-case", "split": "train"}
     with pytest.raises(ValueError, match="spans evaluation splits"):
         evaluate_questions(snapshot, protocol | {"cases": [case, duplicate]}, split="test")
