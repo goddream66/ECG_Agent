@@ -7,6 +7,7 @@ import pytest
 import wfdb
 
 from agent.evaluation.native_measurements import main as native_measurements_main
+from agent.evaluation.noise_holter import main as noise_holter_main
 
 from agent.cli import main
 from agent.core import Task, run_task
@@ -239,3 +240,30 @@ def test_native_benchmark_uses_annotated_beat_grid_and_reports_abstentions(tmp_p
     assert result["tp"] == 18 and result["fn"] == 12 and result["fp"] == 0
     assert result["matched_adjacent_rr_error_ms"]["mae"] < 1
     assert result["window_heart_rate_error_bpm"]["mae"] < 1
+
+def test_noise_holter_scores_each_published_lead_and_keeps_short_strips_in_inventory(tmp_path):
+    segments = tmp_path / "wfdb_files"
+    segments.mkdir()
+    roster = tmp_path / "RECORDS"
+    roster.write_text("segments/001-001\nsegments/001-002\nsegments/002-001\n", encoding="utf-8")
+    waveform = np.tile(np.exp(-0.5 * ((np.arange(200) - 100) / 5) ** 2), 2)
+    for identity, label, seconds in (("001-001", "Clean", 20), ("001-002", "N1", 5), ("002-001", "N2", 10)):
+        values = np.resize(waveform, seconds * 200)
+        if label == "N2":
+            values = np.zeros_like(values)
+        wfdb.wrsamp(identity, fs=200, units=["mV", "mV"], sig_name=["A", "B"],
+                    fmt=["16", "16"], adc_gain=[1000, 1000], baseline=[0, 0],
+                    p_signal=np.column_stack([values, np.zeros_like(values)]), write_dir=str(segments),
+                    comments=[f"CLASS: {label} | NOISE: fixture | EVENTS: None"])
+    report = tmp_path / "noise.json"
+    assert noise_holter_main(["--data", str(segments), "--records", str(roster), "--output", str(report)]) == 0
+    result = json.loads(report.read_text(encoding="utf-8"))
+    classes = result["by_reference_class"]
+    assert result["listed_segments"] == 3
+    assert classes["Clean"]["lead_windows"] == 6 and classes["Clean"]["raw_rejection_rate"] == 0.5
+    assert classes["N1"]["excluded_segments"] == {"shorter_than_window": 1}
+    assert classes["N2"]["measurement_rejection_rate"] == 1
+    report5 = tmp_path / "noise-5.json"
+    assert noise_holter_main(["--data", str(segments), "--records", str(roster), "--output", str(report5),
+                             "--window-seconds", "5", "--lead", "A"]) == 0
+    assert json.loads(report5.read_text(encoding="utf-8"))["by_reference_class"]["N1"]["lead_windows"] == 1

@@ -15,7 +15,7 @@
 | 设计 | 本版代码落点 | 待补齐或验收 |
 | --- | --- | --- |
 | [总体长期监测](../md/ECG_Agent_General_Longitudinal_Monitoring_V1.0.md) §16、§27–28 | agent/core、reactive、proactive、tools 分工。查询走共享编排器与证据校验器。 | Planner 当前采用确定性任务到工具的映射。规则提议已接入确定性 Planner 和工具执行。LLM 客户端、交互式计划修订和人工工作流仍待接入。 |
-| [使用场景与数据集](../md/V1_Use_Case_and_Dataset_Selection.md) §4、§7、§9 | IRIDIA-AF 为主回放路径，WFDB 用于辅助验证，参考标注留在评价层。 | 已做 IRIDIA-AF 文件边界审计与患者级划分。AFDB 辅助验证、NSRDB 阴性对照和 Noise Holter 质量专测仍待完成。 |
+| [使用场景与数据集](../md/V1_Use_Case_and_Dataset_Selection.md) §4、§7、§9 | IRIDIA-AF 为主回放路径，WFDB 用于辅助验证，参考标注留在评价层。 | 已做 IRIDIA-AF 文件边界审计与患者级划分。AFDB 已验收两条记录的原生 R 峰、RR 和 HR。辅助节律验证、NSRDB 阴性对照和 Noise Holter 质量专测仍待完成。 |
 | [统一数据模型与接入](../md/V1_Data_Schema_and_Adapter_Design.md) §4–9、§12 | data/adapters 和 schema 管理左闭右开的样本区间、文件哈希、来源区段、身份与时间语义。 | 完整 SourceAsset、ProcessingRun 及辅助数据集专用字段契约仍待补齐。 |
 | [窗口和流](../md/V1_Signal_Window_and_Streaming_Design.md) §4–9 | streaming/window_processor 和 replay_engine 使用 10 秒窗、5 秒步长。已验证文件偏移可用哈希绑定的审计清单提交。 | 已在真实记录核验跨文件映射和断点恢复。默认短文件边界保留未知间隔；实时波形的乱序重排和分块接入仍待实现。 |
 | [ECG 处理](../md/V1_ECG_Processing_Pipeline_Design.md) §6、§24–27、§39 | processing 分开原始质量、原生测量和上游节律契约。原生 R 峰不足时仍可消费质量合格的独立节律结果。 | 已在 IRIDIA-AF 训练线性 AF 头并做 GPU 回放。完整滤波对照的 Guard 验证、R 峰误差和分级信号质量验证仍待完成。 |
@@ -76,6 +76,10 @@
 
 - `python -m agent.evaluation.native_measurements` 用独立 WFDB 逐搏标注评价运行时原生测量。显式声明导联、标注类型、拍点符号和匹配容差，输出 R 峰灵敏度、精确率、时间误差、相邻匹配 RR 误差、窗口中位 RR/HR 误差和拒判率。重叠窗口的中心步长区间互不重叠，每个参考拍点只计算一次。拒判窗口的参考拍点保留在分母中。
 - AFDB 人工修正标注与 IRIDIA 的间期及房颤边界标注有各自的时间基准和评价用途。逐搏验收的数据来源为 [PhysioNet AFDB 1.0.0](https://physionet.org/content/afdb/1.0.0/)。
+
+- Hong 使用 1c26405 评价 AFDB 05091 和 07859 的完整 ECG1 波形。以人工修正的 .qrsc 为逐搏参考，容差为 100 ms。05091 的 R 峰灵敏度为 99.35%、精确率为 93.87%、相邻 RR MAE 为 2.56 ms、窗口心率 MAE 为 1.56 bpm。07859 的对应指标为 99.46%、99.73%、1.68 ms 和 0.47 bpm。这是两条记录的辅助验证，不能替代 IRIDIA-AF 或独立信号质量评价。两份可追溯报告位于 /data/1shared/gaojiajun/ECG_Agent/experiments/v1-native-measurements-1c26405-x7Glof/。
+
+- `python -m agent.evaluation.noise_holter` 按官方 RECORDS 清单和 WFDB 头文件的专家条带标签，比较 Clean、N1、N2 各组的原始质量门控和原生测量拒判率。双导联各自输入同一单导联处理路径，保留原有导联名称和参与者 ID。10 秒是主窗口，5 秒作为独立短条带评价。处理结果仍是可用或拒判，评价按专家三档分层。数据来源为 [Noise Holter 1.0.0](https://physionet.org/content/noise-holter-database/1.0.0/)。
 
 ## AF Temporal Cell
 

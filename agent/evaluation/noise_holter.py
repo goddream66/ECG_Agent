@@ -1,0 +1,162 @@
+"""Audit the native signal quality gate against Noise Holter v1.0.0 strip labels."""
+
+import argparse
+from collections import Counter, defaultdict
+from pathlib import Path
+import re
+
+import wfdb
+
+from agent.data.adapters.wfdb import read_header, wfdb_manifest
+from agent.data.assets import sha256
+from agent.processing.pipeline_orchestrator import ANALYZER_VERSION, analyze
+from agent.processing.quality import UNIT_TO_MV
+from agent.schema import SignalWindow, encode
+from .cohort_metrics import ratio
+
+
+CLASSES = ("Clean", "N1", "N2")
+FS = 200
+ORIGIN = "2000-01-01T00:00:00+00:00"
+SEGMENT_ID = re.compile(r"([0-9]+)-[0-9]+")
+LABEL_FIELDS = re.compile(r"^\s*CLASS:\s*(Clean|N1|N2)\s*\|\s*NOISE:\s*([^|]+?)\s*(?:\||$)")
+
+
+def reference_label(comments):
+    rows = [line.lstrip() for line in comments if line.lstrip().startswith("CLASS:")]
+    match = LABEL_FIELDS.match(rows[0]) if len(rows) == 1 else None
+    if match is None:
+        raise ValueError("a Noise Holter segment requires a unique CLASS and NOISE header comment")
+    return match.groups()
+
+
+def record_paths(data, records):
+    identities = [Path(entry.strip()).name for entry in records.read_text(encoding="utf-8-sig").splitlines()
+                  if entry.strip()]
+    if not identities or len(identities) != len(set(identities)) or any(
+            not SEGMENT_ID.fullmatch(identity) for identity in identities):
+        raise ValueError("RECORDS must provide unique Noise Holter segment identifiers")
+    wanted = set(identities)
+    paths = {}
+    for header in data.rglob("*.hea"):
+        if header.stem not in wanted:
+            continue
+        if header.stem in paths or not header.resolve().is_relative_to(data.resolve()):
+            raise ValueError(f"ambiguous or out-of-directory Noise Holter segment {header.stem}")
+        paths[header.stem] = header.with_suffix("")
+    missing = wanted - paths.keys()
+    if missing:
+        raise ValueError(f"{len(missing)} Noise Holter headers are missing, e.g. {min(missing)}")
+    return [paths[identity] for identity in identities]
+
+
+def score_strip(path, window_seconds, stride_seconds, lead):
+    header = read_header(path)
+    reference, noise_type = reference_label(header.comments)
+    fs = float(header.fs)
+    channels = [i for i, name in enumerate(header.sig_name) if lead is None or name == lead]
+    supported = [i for i in channels if header.units[i].lower() in UNIT_TO_MV]
+    result = {
+        "segment": path.name, "patient": SEGMENT_ID.fullmatch(path.name)[1], "reference_quality": reference,
+        "noise_type": noise_type, "samples": header.sig_len, "sampling_rate_hz": fs,
+        "published_leads": header.sig_name, "lead_metrics": [],
+    }
+    if fs != FS:
+        return result | {"exclusion": "different_sampling_rate"}
+    if not channels:
+        return result | {"exclusion": "lead_not_published"}
+    if not supported:
+        return result | {"exclusion": "unsupported_units"}
+    width, stride = FS * window_seconds, FS * stride_seconds
+    if header.sig_len < width:
+        return result | {"exclusion": "shorter_than_window"}
+    source, assets = wfdb_manifest(path)
+    waveform = wfdb.rdrecord(str(path), channels=supported)
+    for column, channel in enumerate(supported):
+        lead_name, unit = header.sig_name[channel], header.units[channel]
+        counts = Counter()
+        for start in range(0, header.sig_len - width + 1, stride):
+            window = SignalWindow(
+                result["patient"], f"{path.name}:{lead_name}", path.name, ORIGIN, "replay",
+                start, fs, lead_name, unit, str(path), waveform.p_signal[start:start + width, column],
+            )
+            measurement = analyze(window)
+            counts["windows"] += 1
+            if measurement["raw_quality_status"] == "usable":
+                counts["raw_accepted"] += 1
+            if measurement["quality"] == "usable":
+                counts["measurement_accepted"] += 1
+            else:
+                counts["reason:" + measurement["reason"]] += 1
+        result["lead_metrics"].append({"lead": lead_name, "unit": unit, "counts": dict(counts)})
+    return result | {"waveform_manifest_sha256": source, "waveform_assets": assets["assets"]}
+
+
+def summarize(strips):
+    classes = defaultdict(Counter)
+    coverage = defaultdict(set)
+    excluded = defaultdict(Counter)
+    leads = defaultdict(Counter)
+    for row in strips:
+        label = row["reference_quality"]
+        if "exclusion" in row:
+            excluded[label][row["exclusion"]] += 1
+            continue
+        coverage[label].add(row["patient"])
+        classes[label]["segments"] += 1
+        for channel in row["lead_metrics"]:
+            classes[label].update(channel["counts"])
+            leads[(label, channel["lead"])].update(channel["counts"])
+    by_class = {}
+    for label in CLASSES:
+        counts = classes[label]
+        row = {"evaluated_segments": counts["segments"], "patients": len(coverage[label]),
+               "lead_windows": counts["windows"], "raw_accepted_windows": counts["raw_accepted"],
+               "measurement_accepted_windows": counts["measurement_accepted"], "excluded_segments": dict(excluded[label]),
+               "measurement_abstention_reasons": {k[7:]: v for k, v in counts.items() if k.startswith("reason:")}}
+        row.update(
+            raw_rejection_rate=ratio(counts["windows"] - counts["raw_accepted"], counts["windows"]),
+            measurement_rejection_rate=ratio(counts["windows"] - counts["measurement_accepted"], counts["windows"]),
+        )
+        by_class[label] = row
+    return {
+        "by_reference_class": by_class,
+        "by_reference_class_and_lead": [
+            {"class": label, "lead": lead_name, "lead_windows": c["windows"],
+             "raw_accepted_windows": c["raw_accepted"], "measurement_accepted_windows": c["measurement_accepted"]}
+            for (label, lead_name), c in sorted(leads.items())
+        ],
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data", type=Path, required=True, help="directory containing the published WFDB files")
+    parser.add_argument("--records", type=Path, required=True, help="published Noise Holter RECORDS roster")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--lead", help="evaluate only this published lead name (otherwise evaluate each lead separately)")
+    parser.add_argument("--window-seconds", type=int, choices=(5, 10), default=10)
+    args = parser.parse_args(argv)
+    try:
+        records_hash = sha256(args.records)
+        paths = record_paths(args.data, args.records)
+        strips = [score_strip(path, args.window_seconds, 5, args.lead) for path in paths]
+        if sha256(args.records) != records_hash:
+            raise ValueError("Noise Holter roster changed during evaluation")
+        report = {
+            "schema_version": "1.0", "dataset_version": "1.0.0", "dataset_name": "Noise Holter",
+            "records_sha256": records_hash, "listed_segments": len(paths), "analyzer_version": ANALYZER_VERSION,
+            "window_seconds": args.window_seconds, "stride_seconds": 5, "lead_filter": args.lead,
+            "reference_scope": "published_expert_strip_quality_per_published_lead",
+            "evaluation_unit": "lead_window", "prediction_semantics": "raw_gate_and_native_measurement_eligibility",
+            **summarize(strips), "segments": strips,
+        }
+        with args.output.open("x", encoding="utf-8", newline="\n") as file:
+            file.write(encode(report) + "\n")
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        parser.exit(1, f"{exc}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
