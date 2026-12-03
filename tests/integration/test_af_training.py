@@ -9,7 +9,7 @@ import pytest
 from agent.data.adapters import iridia_af as iridia
 from agent.data.assets import sha256
 from agent.data.iridia_preprocessed import open_preprocessed
-from agent.evaluation import af_latency, capture_af, prepare_iridia
+from agent.evaluation import af_latency, capture_af, guard_audit, prepare_iridia
 from agent.evaluation.af_benchmark import select_config
 from agent.evaluation.patient_split import main as split_main
 from agent.processing.ecgfounder_model import ECGFounderModelManifest, ECGFounderRunner
@@ -134,3 +134,25 @@ def test_training_exports_replay_artifact_and_does_not_read_test_waveform(tmp_pa
     assert 0 < match["first_detection_latency_seconds"] < match["episode_confirmation_latency_seconds"]
     # Mixed votes at the transition interrupt the episode without a confirmed termination.
     assert "termination_decision" not in match
+
+    audit = tmp_path / "guard-audit.json"
+    assert guard_audit.main([
+        "--metadata", str(metadata), "--records", str(tmp_path), "--split-manifest", str(split),
+        "--model-manifest", str(output / "model_manifest.json"), "--frozen", str(frozen),
+        "--output", str(audit), "--record", record_id, "--guard", "0,0", "--guard", "400,400",
+        "--windows-per-record", "8", "--seed", "42", "--device", "cpu",
+    ]) == 0
+    check = json.loads(audit.read_text(encoding="utf-8"))
+    assert check["reference_temporal_mode"] == "retrospective"
+    assert len(check["profiles"]) == 3 and len(check["windows"]) == 24
+    assert {tuple(row["reference_run"]) for row in check["windows"]} == {(6000, 24000)}
+    assert len({row["window_start_sample"] for row in check["windows"]}) == 8
+    assert all(row["metrics"]["edge_rmse"]["p95"] >= 0 for row in check["profiles"])
+    for row in check["windows"]:
+        assert row["abs_score_delta"] == abs(row["guarded_score"] - row["reference_score"])
+
+
+def test_guard_reference_does_not_cross_invalid_samples_and_preserves_phase():
+    signal = np.zeros(6000)
+    signal[2999:3001] = [np.nan, 101]
+    assert list(guard_audit.reference_runs(signal, 1, 1.0)) == [(2, 3000), (3002, 6001)]

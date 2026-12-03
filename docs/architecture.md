@@ -15,16 +15,16 @@
 | 设计 | 本版代码落点 | 待补齐或验收 |
 | --- | --- | --- |
 | [总体长期监测](../md/ECG_Agent_General_Longitudinal_Monitoring_V1.0.md) §16、§27–28 | agent/core、reactive、proactive、tools 分工。查询走共享编排器与证据校验器。 | Planner 当前采用确定性任务到工具的映射。规则提议已接入确定性 Planner 和工具执行。LLM 客户端、交互式计划修订和人工工作流仍待接入。 |
-| [使用场景与数据集](../md/V1_Use_Case_and_Dataset_Selection.md) §4、§7、§9 | IRIDIA-AF 为主回放路径，WFDB 用于辅助验证，参考标注留在评价层。 | 真实数据的边界审计、患者级划分和 Noise Holter 专项适配。 |
-| [统一数据模型与接入](../md/V1_Data_Schema_and_Adapter_Design.md) §4–9、§12 | data/adapters 和 schema 管理左闭右开的样本区间、文件哈希、来源区段、身份与时间语义。 | 完整 SourceAsset、ProcessingRun 及其他数据集字段契约。 |
-| [窗口和流](../md/V1_Signal_Window_and_Streaming_Design.md) §4–9 | streaming/window_processor 和 replay_engine 使用 10 秒窗、5 秒步长。已验证文件偏移可用哈希绑定的审计清单提交。 | 默认 24 小时分段坐标上的短文件边界仍需真实数据审计。 |
-| [ECG 处理](../md/V1_ECG_Processing_Pipeline_Design.md) §6、§24–27、§39 | processing 分开原始质量、原生测量和上游节律契约。原生 R 峰不足时仍可消费质量合格的独立节律结果。 | 可选 ECGFounder 路径已接入提交窗口和右侧保护区。真实训练权重和 IRIDIA-AF 模型性能仍需验证。 |
-| [端到端实验补充](../md/V1_IRIDIA_AF_End_to_End_Experiment_Addendum.md) §9–23 | 重叠切窗、节律证据右侧样本水位、5 秒 Temporal Cell、独立 Mask 的一对一 IoU 评价。 | 还需冻结 Mask、患者划分、模型阈值、边界误差和延迟口径。 |
-| [患者状态](../md/V1_Patient_State_Schema_Design.md) §7–9、§24–32 | state/state_builder 分开最新信号与最近有效生理状态，输出覆盖、基线、趋势和事件引用。 | 监测上下文可按显式 AF Profile 投影研究用 AF 支持负担、覆盖率和告警摘要。患者级查询显式选定多个已记录的监测上下文，保留各自时基和状态版本。 |
+| [使用场景与数据集](../md/V1_Use_Case_and_Dataset_Selection.md) §4、§7、§9 | IRIDIA-AF 为主回放路径，WFDB 用于辅助验证，参考标注留在评价层。 | 已做 IRIDIA-AF 文件边界审计与患者级划分。AFDB 辅助验证、NSRDB 阴性对照和 Noise Holter 质量专测仍待完成。 |
+| [统一数据模型与接入](../md/V1_Data_Schema_and_Adapter_Design.md) §4–9、§12 | data/adapters 和 schema 管理左闭右开的样本区间、文件哈希、来源区段、身份与时间语义。 | 完整 SourceAsset、ProcessingRun 及辅助数据集专用字段契约仍待补齐。 |
+| [窗口和流](../md/V1_Signal_Window_and_Streaming_Design.md) §4–9 | streaming/window_processor 和 replay_engine 使用 10 秒窗、5 秒步长。已验证文件偏移可用哈希绑定的审计清单提交。 | 已在真实记录核验跨文件映射和断点恢复。默认短文件边界保留未知间隔；实时波形的乱序重排和分块接入仍待实现。 |
+| [ECG 处理](../md/V1_ECG_Processing_Pipeline_Design.md) §6、§24–27、§39 | processing 分开原始质量、原生测量和上游节律契约。原生 R 峰不足时仍可消费质量合格的独立节律结果。 | 已在 IRIDIA-AF 训练线性 AF 头并做 GPU 回放。完整滤波对照的 Guard 验证、R 峰误差和分级信号质量验证仍待完成。 |
+| [端到端实验补充](../md/V1_IRIDIA_AF_End_to_End_Experiment_Addendum.md) §9–23 | 重叠切窗、节律证据右侧样本水位、5 秒 Temporal Cell、独立 Mask 的一对一 IoU 评价。 | 已对 20 条完整记录冻结协议并执行验证与留出测试。全部记录和真实节奏的检测延迟仍待验收。 |
+| [患者状态](../md/V1_Patient_State_Schema_Design.md) §7–9、§24–32 | state/state_builder 分开最新信号与最近有效生理状态，输出覆盖、基线、趋势和事件引用。 | 支持按 AF Profile 投影负担、覆盖率和告警，并按患者查询显式选定的监测上下文。真实长期基线和完整状态子模型仍待补齐。 |
 | [健康状态跟踪](../md/V1_Health_State_Tracker_Design.md) §16、§36–44 | trackers/health_state_tracker 只通过 Repository 投影。重叠 HR 按时长加权、RR 按 R 峰对去重。迟到更正生成新趋势版本。 | 真实数据上的基线和滚动口径仍需标定。 |
-| [状态 Repository](../md/V1_State_Repository_Design.md) §13–25 | repositories 集中 SQL。证据、快照、事件版本、两类检查点和 Outbox 保留事务边界，支持记录和重建两种 As-of。 | 用真实长程回放补全迁移、故障恢复和性能验收。 |
-| [事件检测](../md/V1_Event_Detection_Design.md) §7–13、§17–21 | proactive/event_detector 按窗口评估，区分候选、阴性、歧义、无法评价和失败。HR/RR 不能独立触发 AF。 | 仍需验证真实节律模型与质量分层覆盖率。 |
-| [事件聚合](../md/V1_Event_Aggregator_Design.md) §13–21、§37–52 | proactive/event_aggregator 管理候选关联、缺口、支持区间、稳定 ID、Merge/Split。 | 默认保守不跨未知缺口。高级桥接及阴性分隔阈值待验证。 |
+| [状态 Repository](../md/V1_State_Repository_Design.md) §13–25 | repositories 集中 SQL。证据、快照、事件版本、两类检查点和 Outbox 保留事务边界，支持记录和重建两种 As-of。 | 已验证真实记录的断点恢复与数据库版本升级。持续多日写入、并发以及长期性能还需验收。 |
+| [事件检测](../md/V1_Event_Detection_Design.md) §7–13、§17–21 | proactive/event_detector 按窗口评估，区分候选、阴性、歧义、无法评价和失败。HR/RR 不能独立触发 AF。 | 真实数据已有窗口级和事件级评价。独立分级质量标签的覆盖率与拒判能力仍待评价。 |
+| [事件聚合](../md/V1_Event_Aggregator_Design.md) §13–21、§37–52 | proactive/event_aggregator 管理候选关联、缺口、支持区间、稳定 ID、Merge/Split。 | 已实现可选的短时阴性和不确定桥接、缺测片段关联及最短阳性支持时长。新增参数需通过验证组选择。 |
 | [事件生命周期](../md/V1_Event_Lifecycle_Design.md) §7–9、§24、§58–65 | proactive/event_lifecycle 按证据判断状态，Repository 原子提交版本、转换记录和生命周期 Outbox。 | 支持独立逐窗 Worker、节律输入乱序暂存和事务恢复。波形离线回放继续按逻辑样本顺序，真实采集的波形重排缓冲留待后续。批量 AF 回放的完成时间不能作为实时检测延迟。 |
 | [规则引擎](../md/V1_Rule_Engine_Design.md) §5、§8–14、§16–19 | proactive/rule_engine 和 rules 实现版本化默认生命周期规则、受限 AST、三值逻辑、证据绑定、触发去重及待处理提议取消。 | 支持内部 AlertRequest 和审阅提议执行。复发、重复低质量和趋势规则默认关闭。定时触发与复杂时间操作符待补。 |
 
@@ -60,6 +60,8 @@
 - `output_semantics` 支持 `binary_logit`、`class_logits`、`af_probability`。单输出时 `class_mapping` 为 `["AF"]`。双类输出按模型约定顺序包含 `AF` 与 `non_AF`，AF 分数为两者 logit 之差。正式 AF Profile 使用回放返回的 `producer`、`producer_version` 和 `score_semantics`，阈值由已冻结的验证实验给出。原始证据分别保留模型、保护区、源文件和样本范围。
 - 原始样本释放水位与完整窗口水位分别保存。AF 可在右保护区释放后推进到该时间，状态仍标明最近一次完整窗口的时间。固定提交的 [单导联示例](https://github.com/PKUDigitalHealth/ECGFounder/blob/04edac702b61c91face519774ddcc0cd712fef23/dataset.py)、[滤波实现](https://github.com/PKUDigitalHealth/ECGFounder/blob/04edac702b61c91face519774ddcc0cd712fef23/util.py) 和 [微调入口](https://github.com/PKUDigitalHealth/ECGFounder/blob/04edac702b61c91face519774ddcc0cd712fef23/finetune_model.py) 记录在实验来源里。
 
+
+- `python -m agent.evaluation.guard_audit` 仅抽取指定验证记录中的同一组固定网格窗口，对比完整有效连续区间滤波和不同长度的有界 Guard，报告窗口及首尾各 1 秒的误差。传入 `--frozen` 时还比较固定模型的分数和判定变化。对照结果为离线研究证据，现有 Guard 配置由原模型清单明确绑定。
 
 ## IRIDIA-AF 真实数据工程验收
 
@@ -113,6 +115,8 @@
 
 - Hong 的 20 条整记录 GPU 实验采用 10 条验证和 10 条留出测试。测试覆盖 446.4 小时，11 个匹配、17 个漏检、1,527 个未匹配预测，事件级 F1 为 0.014。诊断提交 8965d78 复用原冻结协议和已保存分数。未匹配预测中，819 个只与删失参考重叠，650 个与纳入评分的参考重叠但低于 IoU 阈值，58 个与参考无重叠。另有 22 个参考事件与多个预测重叠。排除 33,646 个跨标注边界或受删失影响的窗口后，窗口级 F1 为 0.971。完整诊断见 /data/1shared/gaojiajun/ECG_Agent/experiments/v1-af-20records-cuda-u62s5x/held_out_diagnostics-8965d78.json。
 
+
+- Hong 使用提交 7e30aea 和同一批 10 条验证记录的 GPU 分数比较 3 组聚合参数，沿用 IoU 0.5。零桥接基准事件 F1 为 0.087，10 秒不确定桥接为 0.135，20 秒不确定桥接和至少 30 秒阳性支持为 0.230。后两组的阳性覆盖门槛均为 0.8。选中配置的灵敏度为 80%，每小时未匹配预测由 1.087 降至 0.339。这轮仅评估原验证组。候选和冻结结果保存于 /data/1shared/gaojiajun/ECG_Agent/experiments/v1-af-bridge-validation-7e30aea-xk3wQO/。
 
 ## 纵向 AF 支持负担
 

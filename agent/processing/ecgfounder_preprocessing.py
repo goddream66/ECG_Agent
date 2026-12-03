@@ -55,13 +55,22 @@ def prepare_input(samples, profile):
     expected = WINDOW_SAMPLES + profile.left_guard_samples + profile.right_guard_samples
     if samples.shape != (expected,) or not np.isfinite(samples).all():
         raise ValueError("ECGFounder requires finite input with the full declared guards")
+    filtered = filter_waveform(samples)
+    start = profile.left_guard_samples * 5 // 2
+    return normalize_core(filtered[start:start + MODEL_SAMPLES])
+
+
+def filter_waveform(samples):
+    """Apply the fixed filter chain to one uninterrupted calibrated waveform."""
     model = resample_poly(samples, 5, 2, window=("kaiser", 5.0), padtype="constant")
     notch_b, notch_a = iirnotch(50, 30, fs=MODEL_HZ)
     band_b, band_a = butter(4, (0.67, 40), btype="bandpass", fs=MODEL_HZ)
     filtered = filtfilt(band_b, band_a, filtfilt(notch_b, notch_a, model))
     filtered -= medfilt(filtered, kernel_size=201)
-    start = profile.left_guard_samples * 5 // 2
-    core = filtered[start:start + MODEL_SAMPLES]
+    return filtered
+
+
+def normalize_core(core):
     normalized = (core - core.mean()) / (core.std() + 1e-8)
     if not np.isfinite(normalized).all():
         raise ValueError("ECGFounder preprocessing produced nonfinite values")
