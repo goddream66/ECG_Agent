@@ -165,7 +165,7 @@ def _render(report):
 
 def ask(store, scope, question, *, until, available_by, mode="template", router=None,
         since=None, reference_since=None, reference_until=None, window_id=None, alert_id=None, alert_version=None,
-        reference_available_by=None, guideline_as_of=None, guideline_context=None):
+        reference_available_by=None, guideline_as_of=None, guideline_context=None, guideline_index=None):
     """Run only host-scoped tasks. Model output supplies neither IDs nor permissions."""
     if not isinstance(question, str) or not question.strip() or len(question) > 2000:
         raise ValueError("question must contain 1 to 2000 characters")
@@ -191,7 +191,8 @@ def ask(store, scope, question, *, until, available_by, mode="template", router=
         "stop_reason": "required_parameters_missing" if missing else "unsupported_question",
     }
     if intent == "guideline" and not missing:
-        facts = GuidelineIndex.load().lookup(as_of=guideline_as_of, query=question, **(guideline_context or {}))
+        index = guideline_index if guideline_index is not None else GuidelineIndex.load()
+        facts = index.lookup(as_of=guideline_as_of, query=question, **(guideline_context or {}))
         report.update(facts=facts, evidence=facts["references"], stop_reason=facts["reason"], status=facts["status"])
     with store.transaction(write=True):
         if intent in _PATTERNS and intent != "guideline" and not missing:

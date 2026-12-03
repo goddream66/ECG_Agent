@@ -62,6 +62,32 @@ def test_date_and_version_are_pinned():
         index.lookup(as_of=AS_OF, corpus_version="other-version", **options)
 
 
+def test_source_replacement_and_effective_period_preserve_historical_lookup():
+    source = {"title": "Fixture", "publisher": "Fixture publisher", "document_type": "guideline",
+              "published_on": "2026-01-01", "url": "https://example.org"}
+    clause = {"locator": "Fixture row", "summary": "Fixture", "event_types": ["af_suspected"],
+              "scope": {}, "review_status": "approved"}
+    catalog = {
+        "corpus_version": "fixture-lineage",
+        "sources": [
+            source | {"guideline_id": "old", "version": "1"},
+            source | {"guideline_id": "new", "version": "2", "effective_from": "2026-04-01",
+                      "effective_until": "2026-12-01", "supersedes": "old"},
+        ],
+        "clauses": [clause | {"guideline_id": key, "clause_id": key} for key in ("old", "new")],
+    }
+    index = GuidelineIndex(catalog)
+    assert applicable(index.lookup(as_of=date(2026, 3, 31), event_type="af_suspected")) == {"old"}
+    current = index.lookup(as_of=date(2026, 4, 1), event_type="af_suspected")
+    assert applicable(current) == {"new"}
+    assert current["references"][0]["supersedes_guideline_id"] == "old"
+    assert current["retrieval_version"] == "hf-rehab-lookup-2"
+    expired = index.lookup(as_of=date(2026, 12, 1), event_type="af_suspected")
+    assert expired["status"] == "no_match"
+    catalog["clauses"][1]["review_status"] = "draft"
+    assert applicable(GuidelineIndex(catalog).lookup(as_of=AS_OF, event_type="af_suspected")) == {"old"}
+
+
 def test_explicit_conflicts_and_drafts(tmp_path):
     source = {
         "title": "Test fixture", "publisher": "Fixture publisher", "document_type": "guideline",
@@ -111,4 +137,3 @@ def test_cli_uses_no_patient_database(tmp_path, capsys):
     report = json.loads(capsys.readouterr().out)
     assert ESC_TRAINING in applicable(report)
     assert not path.exists()
-

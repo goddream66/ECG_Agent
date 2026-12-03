@@ -99,10 +99,21 @@ python -m agent.cli rehab-judge-run --help
 | --- | --- |
 | `python -m agent.evaluation.af_benchmark compare-aggregation --help` | 同一份绑定冻结协议的测试捕获。共用窗级分数和时间阈值，比较窗口时间并集与 Temporal Cell，输出各自窗级、事件级指标和覆盖。 |
 | `python -m agent.evaluation.af_latency --screening fusion --compare-screening ...` | 一次回放后的原始已提交窗口证据。按同一测试范围对 RR、ECGFounder 和 OR 评分，同时保存三个生产者版本、原始观察 ID 及保护区水位。 |
-| `python -m agent.evaluation.agent_questions --help` | E3 冻结的独立 SQLite 备份和 JSON 协议。输入快照只读，通过 `--scratch-dir` 指向允许写入的临时工作目录。输出事实、引用和工具轨迹的评分，支持模板和模型路由条件、重复次数与按题的全通过率。 |
+| `python -m agent.evaluation.agent_questions --help` | E3 冻结的独立 SQLite 备份和 JSON 协议。输入快照只读，通过 `--scratch-dir` 指向允许写入的临时工作目录。输出事实、引用和工具轨迹的评分，支持模板、模型路由和 `--mode no-tools` 对照。分别报告事实通过率和包含证据、工具要求的全通过率。 |
 | `python -m agent.evaluation.generate_question_cases --help` | 从 SQLite 备份中的原始已提交窗按患者和固定种子抽取问答，自动生成截止时间前后的正负对照，并绑定快照校验值。 |
 | `python -m agent.evaluation.rehab_reviews --help` | E4 已封存的 V1/V2 报告与人工标注的条款适用范围。输出检索召回、场景错配及盲审样例。给盲审人员提供候选文件和对应报告，条件对照键独立保存。 |
 
 E3 协议版本为 `ecg-agent-qa-1`，顶层字段为 `schema_version`、`snapshot_sha256`、`cases`。每个病例需声明 `case_id`、`question_group`、`split`、`patient`、`stream`、`question`、`intent`、`status`、`parameters`、`facts`、`allowed_tools`。参数中必须提供 `until` 和 `available_by`。事实检查用 JSON Pointer 和期望值，可指定数值的 `absolute_tolerance`。建议同时提供 `required_tools` 和 `required_evidence`。 [评分实现](../../agent/evaluation/agent_questions.py) · [测试病例](../../tests/integration/test_af_events.py)
 
 E4 协议版本为 `hf-rehab-evaluation-1`，每个病例传入 `case_id`、相对协议文件的 `report` 路径、`report_id`、`top_k`、`expected_lookup_status`、`expected_applicable_clause_ids`、`allowed_applicable_clause_ids`。无端点时运行检索和模板条件。提供 `--endpoint qwen /path/qwen.json` 或多个端点可加入模型条件。同组条件读取同一报告。 [实施代码](../../agent/evaluation/rehab_reviews.py)
+
+### 7.2 Hong 首轮结果
+
+2026-12-03，实验根目录为 `/data/1shared/gaojiajun/ECG_Agent/experiments/pretrain_df9641e/`。留出集的模型分数和协议固定，以下结果用于识别聚合及模型行为差异，作为后训练前基线。
+
+| 条件 | 样本 | 观测 |
+| --- | --- | --- |
+| 同窗时间聚合 | 10 条 IRIDIA-AF 长记录，28 个可评分参考事件 | 窗口并集 TP/FP/FN 为 7/442/21，事件 F1 0.02935，每小时未匹配预测 0.99。Temporal Cell 为 11/1527/17，事件 F1 0.01405，每小时未匹配预测 3.42。两个条件都应继续分析误报及发作碎片。 |
+| 三分支同窗评分 | IRIDIA-AF `record_055`，14,274 个已提交窗口 | ECGFounder、RR、OR 的窗级 F1 分别为 0.880、0.848、0.806，可评分窗覆盖分别为 99.99%、85.71%、88.77%。三个条件对两个可评分参考事件都没有得到事件匹配。 |
+| 固定快照问答 | 同一真实记录派生的 20 道窗口和截止时间问题 | 模板、Qwen 路由、有界补查各 40 次均通过。Qwen 两个模型条件的轨迹均显示实际模型路由。题目覆盖限定在测量读取和截止时间。 |
+| 指南检索与 Judge | 一个合成的监督康复会话报告 | 检索命中两条预先标注的适用条款。Qwen 针对同一 V2 报告返回了 JSON，仍能出现缺少患者证据引用的建议。验证将这类输出退回到模板，留待后续独立复核。 |

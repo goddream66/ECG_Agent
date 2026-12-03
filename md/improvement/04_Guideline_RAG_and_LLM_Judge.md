@@ -25,6 +25,8 @@ VitalAgent 将指南摘要和 `read_guideline_section` 交给模型，并把有�
 
 建议按条款或表格行维护 `guideline_id`、`clause_id`、位置、来源版本、发布日期、`scenario`、`phase`、`population`、`event_type`、所需前提、审核状态和来源元数据哈希。现有索引已能按条件和日期过滤，冲突由语料中的显式配对标记。后续加人工审核来源和可追溯的版本生效区间，遇到同一来源更新则记录替换关系，历史查询仍能选择旧版本。
 
+指定 `--guideline-corpus` 后，`ask` 和 `rehab-review` 可读取有独立版本的本地语料。新语料可为指南来源声明 `effective_from`、`effective_until` 及 `supersedes`。根据指南知识日期选择有效来源，已审核的后继来源自生效日起替代前版；旧时点仍可查到前版。封存报告保留检索版本、语料哈希与条款来源。 [索引实现](../../agent/guidelines/index.py)
+
 1. 证据事实从患者报告结构生成检索参数，筛除明确冲突的场景，例如运动试验和训练。
 2. 在剩余候选内做中英文同义词排序。验证集出现可归因于词义差异的漏召回时，再对照语义与词法混合检索，并保留词法基线。
 3. 结果保存 `applicable`、`context_missing`、`source_conflict` 或 `no_match`。日志还记录返回的条款 ID 和选择理由。日期与报告的知识截点分开。

@@ -94,6 +94,7 @@ def parser():
     questions.add_argument("--reference-until", type=timestamp)
     questions.add_argument("--reference-available-by", type=timestamp)
     questions.add_argument("--guideline-as-of", type=date.fromisoformat)
+    questions.add_argument("--guideline-corpus", type=Path, help="versioned local guideline corpus")
     for field, choices in FIELDS.items():
         questions.add_argument("--" + field.replace("_", "-"), choices=(*choices, "unknown"))
     guidelines = commands.add_parser("guideline-lookup", help="look up local heart failure rehabilitation references")
@@ -111,6 +112,7 @@ def parser():
     rehab.add_argument("--task-id", required=True)
     rehab.add_argument("--context", required=True, type=Path, help="versioned rehabilitation session JSON")
     rehab.add_argument("--guideline-as-of", required=True, type=date.fromisoformat)
+    rehab.add_argument("--guideline-corpus", type=Path, help="versioned local guideline corpus")
     rehab.add_argument("--available-by", type=timestamp, help="optional later cutoff for session evidence only")
     rehab.add_argument("--schema-version", choices=REPORT_VERSIONS, default=REPORT_VERSIONS[0])
     rehab.add_argument("--output", type=Path, help="write a new, immutable JSON report file")
@@ -347,11 +349,13 @@ def main(argv=None):
         with StateStore(args.db) as store:
             if args.command == "rehab-review":
                 document = read_rehab_context(args.context)
+                index = GuidelineIndex.load(args.guideline_corpus) if args.guideline_corpus else None
                 with store.transaction():
                     result = compose_rehab_review(
                         store, (args.patient, args.stream), args.task_id, document,
                         guideline_as_of=args.guideline_as_of, available_by=args.available_by,
                         schema_version=args.schema_version,
+                        index=index,
                     )
                 if args.output is not None:
                     payload = encode(result)
@@ -374,6 +378,7 @@ def main(argv=None):
                     since=args.since, reference_since=args.reference_since, reference_until=args.reference_until,
                     reference_available_by=args.reference_available_by,
                     guideline_as_of=args.guideline_as_of, guideline_context={key: getattr(args, key) for key in FIELDS},
+                    guideline_index=GuidelineIndex.load(args.guideline_corpus) if args.guideline_corpus else None,
                 )
             elif args.command == "monitor-chunks":
                 result = WaveformIngress(store, args).ingest_journal(args.follow)

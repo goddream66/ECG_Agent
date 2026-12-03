@@ -71,8 +71,23 @@ class GuidelineIndex:
             url = urlsplit(source["url"])
             if source_id in self._sources or url.scheme != "https" or not url.hostname:
                 raise ValueError("duplicate guideline ID or invalid source URL")
-            self._sources[source_id] = dict(source, published_on=date.fromisoformat(source["published_on"]),
-                                            source_metadata_hash=_digest(source))
+            published = date.fromisoformat(source["published_on"])
+            effective = date.fromisoformat(source["effective_from"]) if "effective_from" in source else published
+            expires = date.fromisoformat(source["effective_until"]) if "effective_until" in source else None
+            if effective < published or expires is not None and expires <= effective:
+                raise ValueError("invalid guideline source effective period")
+            self._sources[source_id] = dict(source, published_on=published, effective_from=effective,
+                                            effective_until=expires, source_metadata_hash=_digest(source))
+        lineage_enabled = any(set(source) & {"effective_from", "effective_until", "supersedes"} for source in sources)
+        self.retrieval_version = "hf-rehab-lookup-2" if lineage_enabled else RETRIEVAL_VERSION
+        for source_id, source in self._sources.items():
+            predecessor_id = source.get("supersedes")
+            if predecessor_id is None:
+                continue
+            predecessor = self._sources.get(predecessor_id)
+            if (predecessor is None or predecessor["effective_from"] >= source["effective_from"]
+                    or predecessor["publisher"] != source["publisher"]):
+                raise ValueError(f"invalid predecessor for guideline source {source_id}")
 
         self._clauses = {}
         for clause in clauses:
@@ -129,10 +144,16 @@ class GuidelineIndex:
         topics = {event_type} if event_type else {
             event for event, terms in EVENT_TERMS.items() if any(_contains(text, term) for term in terms)
         }
+        reviewed_sources = {clause["guideline_id"] for clause in self._clauses.values()
+                            if clause["review_status"] != "draft"}
+        superseded = {source["supersedes"] for identity, source in self._sources.items()
+                      if identity in reviewed_sources and source.get("supersedes") and source["effective_from"] <= as_of}
         matches = []
         for clause in self._clauses.values():
             source = self._sources[clause["guideline_id"]]
-            if (clause["review_status"] == "draft" or source["published_on"] > as_of
+            if (clause["review_status"] == "draft" or source["effective_from"] > as_of
+                    or source["effective_until"] is not None and source["effective_until"] <= as_of
+                    or clause["guideline_id"] in superseded
                     or not topics.intersection(clause["event_types"])):
                 continue
             scope = clause["scope"]
@@ -154,6 +175,10 @@ class GuidelineIndex:
                 "missing_context": assumptions,
                 "matched_context": {key: context[key] for key in scope if key not in assumptions},
             }
+            if self.retrieval_version != RETRIEVAL_VERSION:
+                reference.update(effective_from=source["effective_from"].isoformat(),
+                                 effective_until=source["effective_until"].isoformat() if source["effective_until"] else None,
+                                 supersedes_guideline_id=source.get("supersedes"))
             matches.append(((len(missing), -score, -len(scope), clause["clause_id"]), reference))
 
         matches.sort(key=lambda item: item[0])
@@ -176,9 +201,8 @@ class GuidelineIndex:
                 "no_match": "no_reference_matches_topic_scope_and_date" if topics else "unrecognized_topic",
             }[status],
             "corpus_version": self.version, "corpus_hash": self.content_hash,
-            "retrieval_version": RETRIEVAL_VERSION, "as_of": as_of.isoformat(),
+            "retrieval_version": self.retrieval_version, "as_of": as_of.isoformat(),
             "event_types": sorted(topics), "context": context, "match_count": len(references),
             "references": deepcopy(references[:limit]),
             "conflicts": deepcopy([[applicable[first], applicable[second]] for first, second in pairs]),
         }
-

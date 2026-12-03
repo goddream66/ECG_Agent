@@ -417,6 +417,22 @@ def test_ask_composes_verified_trends_and_rejects_model_scope_overrides(tmp_path
     assert len(generated["cases"]) == 4
     assert not any(trace["failures"] for trace in generated_traces)
     assert generated_metrics["template"]["attempt_pass_rate"] == 1
+
+    class NoTools:
+        metadata = {"endpoint_profile_id": "fixture"}
+
+        def complete_json(self, system, data, **options):
+            assert data == {"question": case["question"]}
+            return {"intent": case["intent"], "status": case["status"],
+                    "facts_json": '{"measurement":{"heart_rate_bpm":60}}'}
+
+    control_metrics, control_traces = evaluate_questions(
+        snapshot, protocol, split="test", modes=("no-tools",), control_client=NoTools(),
+    )
+    assert control_metrics["no-tools"]["fact_pass_rate"] == 1
+    assert control_metrics["no-tools"]["attempt_pass_rate"] == 0
+    assert control_traces[0]["tools"] == []
+    assert set(control_traces[0]["failures"]) == {"required_evidence", "required_tool"}
     duplicate = case | {"case_id": "other-case", "split": "train"}
     with pytest.raises(ValueError, match="spans evaluation splits"):
         evaluate_questions(snapshot, protocol | {"cases": [case, duplicate]}, split="test")

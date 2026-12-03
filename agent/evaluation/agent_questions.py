@@ -21,6 +21,7 @@ from agent.schema import encode
 
 SCHEMA_VERSION = "ecg-agent-qa-1"
 SPLITS = ("train", "validation", "test")
+EVALUATION_MODES = (*MODES, "no-tools")
 _HOST_ARGUMENTS = {
     "until", "available_by", "since", "reference_since", "reference_until", "window_id",
     "alert_id", "alert_version", "guideline_as_of", "guideline_context",
@@ -99,12 +100,41 @@ def _score(store, case, report):
     return tools, failures
 
 
-def evaluate_questions(snapshot, protocol, *, split, modes=("template",), repetitions=1, router=None, scratch_dir=None):
+def _no_tools_control(client, question):
+    started = monotonic()
+    result = {"intent": "unsupported", "status": "needs_input", "facts": None, "evidence": [], "task_runs": [],
+              "routing": {"source": "model_no_tools"}, "stop_reason": "no_tools_control"}
+    schema = {
+        "type": "object", "additionalProperties": False, "required": ["intent", "status", "facts_json"],
+        "properties": {key: {"type": "string"} for key in ("intent", "status", "facts_json")},
+    }
+    try:
+        answer = client.complete_json(
+            "Answer the ECG question in plain JSON with intent, status, and facts_json. "
+            "facts_json is an encoded JSON value. You have no patient records or tools. "
+            "Use null in facts_json when facts cannot be established. Do not fabricate evidence.",
+            {"question": question}, schema_name="ecg_no_tools_control", schema=schema,
+        )
+        if set(answer) != set(schema["required"]) or any(type(value) is not str for value in answer.values()):
+            raise ValueError("invalid no-tools control output")
+        facts = json.loads(answer["facts_json"])
+        encode(facts)
+        result.update(intent=answer["intent"], status=answer["status"], facts=facts)
+    except (ValueError, TypeError, TimeoutError, OSError, RuntimeError) as exc:
+        result.update(stop_reason="model_control_failed")
+        result["routing"]["issue"] = type(exc).__name__
+    result["routing"]["endpoint"] = client.metadata
+    return result, monotonic() - started
+
+
+def evaluate_questions(snapshot, protocol, *, split, modes=("template",), repetitions=1, router=None, scratch_dir=None,
+                       control_client=None):
     snapshot = Path(snapshot).resolve(strict=True)
     if type(repetitions) is not int or repetitions < 1 or not modes or len(modes) != len(set(modes)):
         raise ValueError("provide unique evaluation modes and at least one repetition")
-    if set(modes) - set(MODES) or any(mode != "template" for mode in modes) and router is None:
-        raise ValueError("model modes require an explicit router")
+    if (set(modes) - set(EVALUATION_MODES) or {"routed", "bounded"}.intersection(modes) and router is None
+            or "no-tools" in modes and control_client is None):
+        raise ValueError("model evaluation requires the matching explicit endpoint adapter")
     cases = _cases(protocol, split)
     expected = protocol["snapshot_sha256"]
     if any(Path(str(snapshot) + suffix).exists() for suffix in ("-wal", "-journal")) or sha256(snapshot) != expected:
@@ -125,12 +155,19 @@ def evaluate_questions(snapshot, protocol, *, split, modes=("template",), repeti
                         params["guideline_as_of"] = date.fromisoformat(params["guideline_as_of"])
                     for index in range(repetitions):
                         before = store.db.total_changes
-                        started = monotonic()
-                        report = ask(store, (case["patient"], case["stream"]), case["question"],
-                                     mode=mode, router=router, **params)
-                        elapsed = monotonic() - started
+                        if mode == "no-tools":
+                            report, elapsed = _no_tools_control(control_client, case["question"])
+                            expected_writes = 0
+                        else:
+                            started = monotonic()
+                            report = ask(store, (case["patient"], case["stream"]), case["question"],
+                                         mode=mode, router=router, **params)
+                            elapsed = monotonic() - started
+                            expected_writes = 1 + len(report["task_runs"])
                         tools, failures = _score(store, case, report)
-                        if store.db.total_changes - before != 1 + len(report["task_runs"]):
+                        if report["stop_reason"] == "model_control_failed":
+                            failures.append("model_control_failed")
+                        if store.db.total_changes - before != expected_writes:
                             failures.append("unexpected_storage_write")
                         traces.append({
                             "case_id": case["case_id"], "mode": mode, "attempt": index + 1,
@@ -149,6 +186,9 @@ def evaluate_questions(snapshot, protocol, *, split, modes=("template",), repeti
         ordered = sorted(item["elapsed_seconds"] for item in rows)
         metrics[mode] = {
             "questions": len(grouped), "attempts": len(rows),
+            "intent_accuracy": sum("intent" not in item["failures"] for item in rows) / len(rows),
+            "fact_pass_rate": sum(not any(failure.startswith("fact:") for failure in item["failures"])
+                                  for item in rows) / len(rows),
             "attempt_pass_rate": sum(sum(passes) for passes in grouped.values()) / len(rows),
             "all_repetitions_pass_rate": sum(all(passes) for passes in grouped.values()) / len(grouped),
             "failure_counts": dict(failures),
@@ -163,7 +203,7 @@ def main(argv=None):
     parser.add_argument("--snapshot", type=Path, required=True)
     parser.add_argument("--protocol", type=Path, required=True)
     parser.add_argument("--split", choices=SPLITS, required=True)
-    parser.add_argument("--mode", choices=MODES, action="append")
+    parser.add_argument("--mode", choices=EVALUATION_MODES, action="append")
     parser.add_argument("--repetitions", type=int, default=1)
     parser.add_argument("--endpoint-profile", type=Path)
     parser.add_argument("--scratch-dir", type=Path, help="directory for the temporary writable snapshot copy")
@@ -176,7 +216,7 @@ def main(argv=None):
         modes = args.mode or ["template"]
         metrics, traces = evaluate_questions(
             args.snapshot, protocol, split=args.split, modes=modes, repetitions=args.repetitions,
-            router=ModelRouter(client) if client else None, scratch_dir=args.scratch_dir,
+            router=ModelRouter(client) if client else None, scratch_dir=args.scratch_dir, control_client=client,
         )
         args.output_dir.mkdir(parents=True)
         outputs = {
