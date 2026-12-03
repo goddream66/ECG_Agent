@@ -1,10 +1,12 @@
 """Replay a separately checkpointed rhythm path from committed IRIDIA windows."""
 
 from bisect import bisect_right
+from contextlib import nullcontext
 import json
 from time import perf_counter_ns
 
 from agent.data.adapters import iridia_af as iridia
+from agent.data.iridia_preprocessed import input_contract, open_preprocessed
 from agent.processing.ecgfounder_model import ECGFounderModelManifest, ECGFounderRunner
 from agent.processing.ecgfounder_preprocessing import prepare_input
 from agent.processing.observations import RhythmObservation
@@ -20,12 +22,14 @@ def replay_iridia_rhythm(store, record, scope, args, visible_until):
     if manifest.source_waveform_unit is not None and manifest.source_waveform_unit != args.unit:
         raise ValueError("the replay waveform unit must match the model training manifest")
     runner = ECGFounderRunner(manifest, args.rhythm_device)
-    with iridia.open_waveforms(record) as datasets:
-        return advance_iridia_rhythm(store, record, scope, args, visible_until, runner, datasets)
+    preprocessed = getattr(args, "rhythm_preprocessed", None)
+    cache = open_preprocessed(preprocessed, record, manifest) if preprocessed else nullcontext()
+    with iridia.open_waveforms(record) as datasets, cache as prepared:
+        return advance_iridia_rhythm(store, record, scope, args, visible_until, runner, datasets, prepared=prepared)
 
 
 def advance_iridia_rhythm(store, record, scope, args, visible_until, runner, datasets, *,
-                          start_sample=0, final_sample=None, on_commit=None):
+                          start_sample=0, final_sample=None, on_commit=None, prepared=None):
     """Drain ready committed windows using an already-open, bounded replay source."""
     manifest = runner.manifest
     segments = record.segments
@@ -33,6 +37,10 @@ def advance_iridia_rhythm(store, record, scope, args, visible_until, runner, dat
     producer, version = runner.producer, runner.producer_version
     model_provenance = runner.provenance
     checksum = record.checksum
+    input_identity = []
+    if prepared is not None:
+        input_identity = [stable_id(input_contract(manifest))]
+        producer = f"{producer}:prepared:{input_identity[0]}"
     source = stable_id("iridia-rhythm-checkpoint", scope, checksum, producer, version)
     cursor = store.checkpoint(scope, source)
     report = {"producer": producer, "producer_version": version, "score_semantics": manifest.score_semantics,
@@ -63,9 +71,12 @@ def advance_iridia_rhythm(store, record, scope, args, visible_until, runner, dat
                 "model": model_provenance, "window_sample_interval": [first, end],
                 "requested_sample_interval": [start_guard, end_guard],
                 "source_manifest_sha256": checksum,
+                **({"preprocessed_input_sha256": input_identity[0]} if input_identity else {}),
             }
             started = perf_counter_ns() if on_commit else None
-            if span_allowed:
+            if span_allowed and prepared is not None:
+                observation = score_prepared_window(prepared, runner, fields, provenance, first, visible_until, start_sample)
+            elif span_allowed:
                 observation = score_window(record, datasets, runner, window, fields, provenance, start_guard, end_guard)
             else:
                 observation = RhythmObservation(
@@ -105,6 +116,28 @@ def score_window(record, datasets, runner, window, fields, provenance, start, st
     try:
         inputs = prepare_input(calibrated, runner.manifest.preprocessing)
         score = runner.infer(inputs)
+    except (ValueError, RuntimeError, FloatingPointError) as exc:
+        return RhythmObservation(
+            **fields, quality="unknown", status="failed", required_input_end_sample=stop,
+            provenance=provenance | {"reason": "model_processing_failed", "error_type": type(exc).__name__},
+        )
+    return RhythmObservation(
+        **fields, quality="usable", score=score, score_semantics=runner.manifest.score_semantics,
+        required_input_end_sample=stop, provenance=provenance,
+    )
+
+
+def score_prepared_window(prepared, runner, fields, provenance, start, visible, since):
+    row, inputs = prepared.window(start, visible=visible, since=since)
+    stop = row["required_input_end_sample"]
+    if inputs is None:
+        reason = row["abstention_reason"]
+        return RhythmObservation(
+            **fields, quality="unusable", label="analysis_unavailable", required_input_end_sample=stop,
+            provenance=provenance | {"reason": reason},
+        )
+    try:
+        score = runner.infer(inputs.reshape(1, *inputs.shape))
     except (ValueError, RuntimeError, FloatingPointError) as exc:
         return RhythmObservation(
             **fields, quality="unknown", status="failed", required_input_end_sample=stop,

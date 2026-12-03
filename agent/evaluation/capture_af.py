@@ -11,10 +11,10 @@ import numpy as np
 
 from agent.data.adapters import iridia_af as iridia
 from agent.data.assets import sha256
+from agent.data.iridia_preprocessed import input_contract, open_preprocessed
 from agent.processing.ecgfounder_model import ECGFounderModelManifest, ECGFounderRunner
-from agent.processing.ecgfounder_preprocessing import prepare_input
-from agent.processing.quality import qualify
-from agent.schema import encode
+from agent.processing.iridia_inputs import window_inputs
+from agent.schema import encode, stable_id
 from agent.training.iridia_examples import load_assignments
 from .af_benchmark import EXPERIMENT_FIELDS, load_frozen
 from .capture_checkpoint import CaptureCheckpoint
@@ -76,8 +76,12 @@ def reference_support(record, annotation, mask, tolerance):
 
 
 def window_scores(record, datasets, runner, visible, unit, batch_size, *, since=0):
+    inputs = window_inputs(record, datasets, runner.manifest.preprocessing, visible, unit, since=since)
+    return infer_inputs(inputs, runner, batch_size)
+
+
+def infer_inputs(inputs, runner, batch_size):
     rows, pending, tensors = [], [], []
-    prep = runner.manifest.preprocessing
 
     def flush_batch():
         if tensors:
@@ -87,37 +91,13 @@ def window_scores(record, datasets, runner, visible, unit, batch_size, *, since=
             tensors.clear()
             pending.clear()
 
-    for segment_start, segment_end in record.segments:
-        context_start = max(segment_start, iridia.CALIBRATION_SAMPLES, since)
-        first = iridia.align(context_start)
-        limit = min(visible, segment_end)
-        starts = range(first, limit - iridia.WINDOW_SAMPLES + 1, iridia.STRIDE_SAMPLES)
-        for offset in range(0, len(starts), 256):
-            block = starts[offset:offset + 256]
-            # Read overlapping windows and their guards from one bounded source block.
-            block_start = max(context_start, prep.input_range(block[0])[0])
-            block_end = min(limit, prep.input_range(block[-1])[1])
-            values = iridia.read_spans(datasets, record.spans(block_start, block_end), "I")
-            for start in block:
-                end = start + iridia.WINDOW_SAMPLES
-                left, right = prep.input_range(start)
-                ready = left >= context_start and right <= limit
-                core = values[start - block_start:end - block_start]
-                _, issue = qualify(core, unit)
-                row = {"sample_start": start, "segment": segment_start, "score": None,
-                       "required_input_end_sample": right, "raw_quality": "usable" if issue is None else "unusable"}
-                rows.append(row)
-                if issue is not None or not ready:
-                    row["abstention_reason"] = issue or "unavailable_guard"
-                    continue
-                calibrated, reason = qualify(values[left - block_start:right - block_start], unit)
-                if reason is not None:
-                    row["abstention_reason"] = reason
-                    continue
-                tensors.append(prepare_input(calibrated, prep)[0])
-                pending.append(row)
-                if len(tensors) == batch_size:
-                    flush_batch()
+    for row, tensor in inputs:
+        rows.append(row)
+        if tensor is not None:
+            tensors.append(tensor)
+            pending.append(row)
+            if len(tensors) == batch_size:
+                flush_batch()
     flush_batch()
     return rows
 
@@ -128,8 +108,12 @@ def capture_record(args, record, annotation, runner):
     since = args.since_seconds * iridia.FS
     with iridia.open_waveforms(record) as datasets:
         mask = benchmark_mask(record, datasets, visible, since=since)
-        windows = window_scores(record, datasets, runner, visible, runner.manifest.source_waveform_unit,
-                                args.batch_size, since=since)
+        if args.preprocessed is None:
+            windows = window_scores(record, datasets, runner, visible, runner.manifest.source_waveform_unit,
+                                    args.batch_size, since=since)
+    if args.preprocessed is not None:
+        with open_preprocessed(args.preprocessed, record, runner.manifest) as prepared:
+            windows = infer_inputs(prepared.windows(visible=visible, since=since), runner, args.batch_size)
     if not mask:
         raise ValueError(f"independent mask is empty for {record.record_id}")
     return {
@@ -230,6 +214,8 @@ def capture(args):
     policy["inference"] = {"producer_version": runner.producer_version, "batch_size": args.batch_size}
     if args.inference_threads is not None:
         policy["inference"]["threads"] = args.inference_threads
+    if args.preprocessed is not None:
+        policy["preprocessed_input_sha256"] = stable_id(input_contract(model))
     meta = {
         "schema_version": "1.0", "dataset_version": iridia.VERSION, "split": args.split,
         "split_id": split_id, "split_sha256": split_hash,
@@ -259,6 +245,7 @@ def main(argv=None):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--split", choices=("validation", "test"), required=True)
     parser.add_argument("--frozen", type=Path)
+    parser.add_argument("--preprocessed", type=Path, help="directory of prepared model inputs")
     parser.add_argument("--since-seconds", type=int, default=0, help="inclusive record-relative capture start")
     parser.add_argument("--visible-seconds", type=int, help="exclusive record-relative capture end")
     parser.add_argument("--annotation-tolerance-seconds", required=True, type=float)

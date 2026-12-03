@@ -86,6 +86,12 @@
 - 官方主干固定为 Git 提交 `04edac702b61c91face519774ddcc0cd712fef23` 与 Hugging Face 权重修订 `2f7e9737c1612fc36ecd7198a1f74fc34e0c1514`。来源文件哈希和单导联预训练权重 SHA256 由加载器核验。窗口阈值可以输入 AF Profile。Temporal Cell 和事件级参数仍须独立在验证组冻结后进行测试组评价。
 
 
+## IRIDIA-AF 预处理后回放
+
+- `python -m agent.evaluation.prepare_iridia` 从原始 Lead I 波形生成固定网格的 ECGFounder 输入，无需读取标注。每条记录保存独立 HDF5，包含样本范围、拒判原因、输入张量和处理版本。已完成记录可复用。
+- 评价入口 `capture_af --preprocessed DIR --device cuda` 和流式入口 `replay-iridia --rhythm-preprocessed DIR --rhythm-device cuda` 从指定缓存读取房颤模型输入。原始数据仍用于独立评价掩码、常规心率测量及来源校验。模型只能在所需右侧样本释放后使用缓存输入。
+- `af_latency --preprocessed DIR` 使用已冻结的预处理协议。它测量输入读取、推理和聚合链路的可用时间，记录报告字段 `preprocessing_in_timed_path=false`。
+
 ## AF 事件级留出验证
 
 - `python -m agent.evaluation.capture_af` 批量提取冻结模型分数，并通过完整性回执锁定捕获文件。评价掩码由源 Lead I 的可读有限样本、文件分界和校准区决定。模型拒绝和保护区不可用另外计入覆盖率。可设统一的 `--since-seconds` 和 `--visible-seconds` 做同一记录相对时间范围的工程验收，省略则处理完整记录。

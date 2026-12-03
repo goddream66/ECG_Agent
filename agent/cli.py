@@ -65,6 +65,7 @@ def parser():
     dataset.add_argument("--continuity-audit", help="checksummed JSON of audited file offsets")
     dataset.add_argument("--visible-until", type=int, help="exclusive replay watermark in stream samples")
     dataset.add_argument("--rhythm-model-manifest", help="frozen, locally supplied ECGFounder AF head manifest")
+    dataset.add_argument("--rhythm-preprocessed", help="directory of prepared rhythm model inputs")
     dataset.add_argument("--rhythm-device", default="cpu", choices=("cpu", "cuda"))
     patient = commands.add_parser("patient-summary", help="query recorded state for an explicit set of patient contexts")
     patient.add_argument("--patient", required=True)

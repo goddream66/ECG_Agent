@@ -1,6 +1,7 @@
 """Measure detection availability with chronological, guarded IRIDIA replay."""
 
 import argparse
+from contextlib import nullcontext
 from dataclasses import replace
 import json
 from math import isfinite
@@ -13,12 +14,13 @@ import numpy as np
 
 from agent.data.adapters import iridia_af as iridia
 from agent.data.assets import sha256
+from agent.data.iridia_preprocessed import input_contract, open_preprocessed
 from agent.processing.ecgfounder_model import ECGFounderModelManifest
 from agent.proactive.event_pipeline import replay_af
 from agent.proactive.pipeline import ProactiveEngine
 from agent.repositories.af_repository import AFRepository, latest_episodes
 from agent.repositories.sqlite_state_repository import StateStore
-from agent.schema import MonitoringProfile, encode, now, shift, timestamp
+from agent.schema import MonitoringProfile, encode, now, shift, stable_id, timestamp
 from agent.streaming.replay_engine import bind_iridia_source
 from agent.streaming.rhythm_replay import advance_iridia_rhythm
 from agent.streaming.window_processor import iridia_windows
@@ -123,7 +125,7 @@ def matched_latency(episodes, timings, references, mask, iou_threshold):
     }
 
 
-def replay_record(store, trace, record, runner, profile, *, since, final, speed, paced):
+def replay_record(store, trace, record, runner, profile, *, since, final, speed, paced, prepared=None):
     args = SimpleNamespace(start=timestamp(ORIGIN), stream="latency-replay", lead="I", unit=runner.manifest.source_waveform_unit)
     scope = (record.patient_id, args.stream)
     source = bind_iridia_source(store, record, scope, args)
@@ -147,6 +149,7 @@ def replay_record(store, trace, record, runner, profile, *, since, final, speed,
         log({
             "type": "rhythm_observation", "observation_id": observation.observation_id, "status": observation.status,
             "scored": observation.score is not None, "processing_temporal_mode": "bounded_lookahead",
+            "preprocessing_in_timed_path": prepared is None,
             "window_end_event_seconds": window_end / iridia.FS, "released_until_sample": sample,
             "left_guard_samples": runner.manifest.preprocessing.left_guard_samples,
             "right_guard_samples": runner.manifest.preprocessing.right_guard_samples,
@@ -180,7 +183,7 @@ def replay_record(store, trace, record, runner, profile, *, since, final, speed,
             with store.transaction(write=True):
                 store.record_release(scope, record.record_id, watermark, now())
             advance_iridia_rhythm(store, record, scope, args, sample, runner, datasets,
-                                 start_sample=since, final_sample=final, on_commit=observation_commit)
+                                 start_sample=since, final_sample=final, on_commit=observation_commit, prepared=prepared)
             replay_af(store, scope, profile, until=watermark)
             committed = perf_counter_ns()
             committed_at = now()
@@ -239,13 +242,20 @@ def run(args):
     stop = record.parts[-1].end
     if policy["visible_seconds"] is not None:
         stop = min(stop, policy["visible_seconds"] * iridia.FS)
+    producer = runner.producer
+    input_sha = stable_id(input_contract(model)) if args.preprocessed else None
+    if input_sha != policy.get("preprocessed_input_sha256"):
+        raise ValueError("latency replay requires the input mode from the frozen experiment")
+    if input_sha is not None:
+        producer = f"{producer}:prepared:{input_sha}"
     profile = replace(make_profile(frozen["selected"]["config"]), profile_id="bounded-replay-latency",
-                      producer=runner.producer, producer_version=runner.producer_version)
+                      producer=producer, producer_version=runner.producer_version)
     args.output.mkdir()
-    with StateStore(args.output / "replay.sqlite3") as store, (args.output / "timing.jsonl").open(
+    cache = open_preprocessed(args.preprocessed, record, model) if args.preprocessed else nullcontext()
+    with StateStore(args.output / "replay.sqlite3") as store, cache as prepared, (args.output / "timing.jsonl").open(
             "x", encoding="utf-8", newline="\n") as trace:
         episodes, timings, report = replay_record(store, trace, record, runner, profile, since=start, final=stop,
-                                                 speed=args.speed, paced=args.paced)
+                                                 speed=args.speed, paced=args.paced, prepared=prepared)
     if (sha256(args.split_manifest), sha256(args.metadata), sha256(annotation)) != (
             split_hash, metadata_hash, assignment.annotation_sha256):
         raise ValueError("the split, metadata or reference annotation changed during latency replay")
@@ -257,6 +267,7 @@ def run(args):
         "processing_temporal_mode": "bounded_lookahead",
         "replay_clock": "paced_monotonic" if args.paced else "simulated_arrivals_measured_processing",
         "replay_speed": args.speed, "inference_mode": "single_window", "sample_start": start, "sample_end": stop,
+        "preprocessing_in_timed_path": args.preprocessed is None, "preprocessed_input_sha256": input_sha,
         "split": args.split, "patient_id": record.patient_id, "record_id": record.record_id,
         "source_manifest_sha256": record.checksum, "model_runtime": runner.provenance,
         "aggregation_profile_key": profile.key, "timing_sha256": sha256(args.output / "timing.jsonl"),
@@ -272,6 +283,7 @@ def main(argv=None):
     for name in ("records", "metadata", "split-manifest", "model-manifest", "frozen", "output"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--record", required=True)
+    parser.add_argument("--preprocessed", type=Path, help="use previously materialized model inputs")
     parser.add_argument("--split", choices=("validation", "test"), required=True)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--speed", type=float, default=1)

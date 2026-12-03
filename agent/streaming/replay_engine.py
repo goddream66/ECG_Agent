@@ -76,6 +76,8 @@ def verify_legacy_wfdb(store, windows, profile, resume):
 
 
 def ingest_iridia(store, args):
+    if getattr(args, "rhythm_preprocessed", None) and not args.rhythm_model_manifest:
+        raise ValueError("preprocessed rhythm replay requires --rhythm-model-manifest")
     record = iridia.manifest(args.path, args.metadata, args.record, hdf5_key=args.hdf5_key,
                              continuity_audit=args.continuity_audit)
     scope = record.patient_id, args.stream

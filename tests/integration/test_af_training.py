@@ -6,8 +6,10 @@ import h5py
 import numpy as np
 import pytest
 
+from agent.data.adapters import iridia_af as iridia
 from agent.data.assets import sha256
-from agent.evaluation import af_latency, capture_af
+from agent.data.iridia_preprocessed import open_preprocessed
+from agent.evaluation import af_latency, capture_af, prepare_iridia
 from agent.evaluation.af_benchmark import select_config
 from agent.evaluation.patient_split import main as split_main
 from agent.processing.ecgfounder_model import ECGFounderModelManifest, ECGFounderRunner
@@ -66,6 +68,20 @@ def test_training_exports_replay_artifact_and_does_not_read_test_waveform(tmp_pa
     assert held_out not in {row["record_id"] for row in rows}
     assert Path(report["model_manifest"]).is_file()
 
+    prepared = tmp_path / "preprocessed"
+    assert prepare_iridia.main([
+        "--metadata", str(metadata), "--records", str(tmp_path), "--model-manifest", str(output / "model_manifest.json"),
+        "--record", assignments["validation"], "--output", str(prepared),
+    ]) == 0
+    prepared_result = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert prepared_result["windows"] == 17 and prepared_result["prepared_inputs"] == 15
+    record_id = assignments["validation"]
+    record = iridia.manifest(tmp_path / record_id, metadata, record_id)
+    with open_preprocessed(prepared, record, manifest) as cache:
+        row, tensor = cache.window(7000, visible=9099)
+        assert row["abstention_reason"] == "unavailable_guard" and tensor is None
+        _, tensor = cache.window(7000, visible=9100)
+        assert tensor.shape == (1, 5000)
     capture = tmp_path / "validation.jsonl"
     command = [
         "--metadata", str(metadata), "--records", str(tmp_path), "--split-manifest", str(split),
@@ -77,6 +93,12 @@ def test_training_exports_replay_artifact_and_does_not_read_test_waveform(tmp_pa
     result = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert result["records"] == 1 and result["windows"] == 17
     digest = sha256(capture)
+    cached_capture = tmp_path / "cached.jsonl"
+    cached_command = list(command)
+    cached_command[cached_command.index(str(capture))] = str(cached_capture)
+    cached_command += ["--preprocessed", str(prepared)]
+    assert capture_af.main(cached_command) == 0
+    assert cached_capture.read_bytes().splitlines()[1:] == capture.read_bytes().splitlines()[1:]
 
     def unexpected_capture(*_):
         pytest.fail("resume recalculated a complete record")
@@ -90,15 +112,17 @@ def test_training_exports_replay_artifact_and_does_not_read_test_waveform(tmp_pa
         "known_negative_bridge_seconds": 0, "score_threshold": report["validation"]["threshold"],
     }
     frozen = tmp_path / "frozen.json"
-    frozen.write_text(encode(select_config(capture, [settings], 0.5)), encoding="utf-8")
+    frozen.write_text(encode(select_config(cached_capture, [settings], 0.5)), encoding="utf-8")
     timing = tmp_path / "latency"
     assert af_latency.main([
         "--metadata", str(metadata), "--records", str(tmp_path), "--split-manifest", str(split),
         "--model-manifest", str(output / "model_manifest.json"), "--frozen", str(frozen),
         "--output", str(timing), "--split", "validation", "--record", assignments["validation"],
+        "--preprocessed", str(prepared),
     ]) == 0
     result = json.loads((timing / "report.json").read_text())
     assert result["processing_temporal_mode"] == "bounded_lookahead"
+    assert not result["preprocessing_in_timed_path"]
     assert result["scored_windows"] == 15
     trace = [json.loads(line) for line in (timing / "timing.jsonl").read_text().splitlines()]
     observations = [row for row in trace if row["type"] == "rhythm_observation" and row["scored"]]
