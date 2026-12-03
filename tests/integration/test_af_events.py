@@ -1405,7 +1405,7 @@ def test_rehab_review_pins_af_evidence_and_versions_late_context(tmp_path, monke
             }]}
 
         judged = run_rehab_judge(bundle, reviewer, model_id="synthetic", model_version="1")
-        assert judged["status"] == "shadow_review" and judged["prompt_version"] == "hf-rehab-judge-2"
+        assert judged["status"] == "shadow_review" and judged["prompt_version"] == "hf-rehab-judge-2.1"
         endpoint = JudgeEndpoint("http://127.0.0.1:8000/v1", "fixture", "1")
 
         def synthetic_execute(report, configured, *, mode):

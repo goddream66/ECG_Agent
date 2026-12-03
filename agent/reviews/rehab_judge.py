@@ -5,6 +5,7 @@ from .rehab import REPORT_VERSIONS
 
 
 PROMPT_VERSION = "hf-rehab-judge-1"
+REPRESENTATIVE_WINDOW_PROMPT_VERSION = "hf-rehab-judge-2.1"
 FINDING_TYPES = frozenset({
     "context_missing", "evidence_conflict", "check_measurement", "check_guideline_scope",
 })
@@ -98,7 +99,7 @@ def validate_rehab_report(report):
 
 
 def prompt_version(report):
-    return "hf-rehab-judge-2" if report["schema_version"] == REPORT_VERSIONS[1] else PROMPT_VERSION
+    return REPRESENTATIVE_WINDOW_PROMPT_VERSION if report["schema_version"] == REPORT_VERSIONS[1] else PROMPT_VERSION
 
 
 def run_rehab_judge(report, reviewer, *, model_id, model_version):
