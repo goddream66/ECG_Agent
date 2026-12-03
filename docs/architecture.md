@@ -86,6 +86,6 @@
 
 ## AF 事件级留出验证
 
-- `python -m agent.evaluation.capture_af` 批量提取冻结模型分数，并通过完整性回执锁定捕获文件。评价掩码由源 Lead I 的可读有限样本、文件分界和校准区决定。模型拒绝和保护区不可用另外计入覆盖率。可设统一 `--visible-seconds` 做前缀工程验收，省略则处理完整记录。
+- `python -m agent.evaluation.capture_af` 批量提取冻结模型分数，并通过完整性回执锁定捕获文件。评价掩码由源 Lead I 的可读有限样本、文件分界和校准区决定。模型拒绝和保护区不可用另外计入覆盖率。可设统一的 `--since-seconds` 和 `--visible-seconds` 做同一记录相对时间范围的工程验收，省略则处理完整记录。
 - `python -m agent.evaluation.af_benchmark freeze` 只读验证组捕获，比较预先给定的 Temporal Cell 配置，并按事件 F1、每小时误报顺序选择。冻结文件包含模型、患者划分、捕获策略、IoU 规则和选定配置的哈希。
 - 测试捕获要求已冻结的配置。`af_benchmark test` 核对测试采集与该冻结文件绑定且患者未重叠。评分按记录独立做一对一配对，之后按患者汇总并做 Bootstrap。对独立计时验收前，批量捕获不提供实时延迟。

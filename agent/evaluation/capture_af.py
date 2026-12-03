@@ -19,21 +19,26 @@ from .annotations.iridia_af_annotations import reference_episodes
 from .event_metrics import duration, intersection, normalize
 
 
-def capture_policy(visible_seconds, annotation_tolerance_seconds):
-    if visible_seconds is not None and (type(visible_seconds) is not int or visible_seconds < 40):
-        raise ValueError("capture prefix must be at least 40 seconds or omitted for the full record")
+def capture_policy(visible_seconds, annotation_tolerance_seconds, since_seconds=0):
+    if type(since_seconds) is not int or since_seconds < 0:
+        raise ValueError("capture start must be a nonnegative whole second")
+    if visible_seconds is not None and (
+        type(visible_seconds) is not int or visible_seconds - max(since_seconds, 30) < 10
+    ):
+        raise ValueError("capture requires at least ten seconds after its start and initial calibration")
     if not np.isfinite(annotation_tolerance_seconds) or annotation_tolerance_seconds < 0:
         raise ValueError("annotation tolerance must be finite and nonnegative")
     return {
-        "visible_seconds": visible_seconds, "annotation_tolerance_seconds": annotation_tolerance_seconds,
+        "since_seconds": since_seconds, "visible_seconds": visible_seconds,
+        "annotation_tolerance_seconds": annotation_tolerance_seconds,
         "independent_mask": "released_finite_lead_i_excluding_initial_calibration",
         "annotation_outside_tolerance": "exclude_from_pairing_keep_observable_time",
         "left_guard_unavailable": "abstain", "right_guard_unavailable": "abstain",
     }
 
 
-def benchmark_mask(record, datasets, visible):
-    spans = record.spans(iridia.CALIBRATION_SAMPLES, visible)
+def benchmark_mask(record, datasets, visible, *, since=0):
+    spans = record.spans(max(since, iridia.CALIBRATION_SAMPLES), visible)
     intervals = []
     for span in spans:
         signal = datasets[span["source_file_index"]]
@@ -66,7 +71,7 @@ def reference_support(record, annotation, mask, tolerance):
     return references
 
 
-def window_scores(record, datasets, runner, visible, unit, batch_size):
+def window_scores(record, datasets, runner, visible, unit, batch_size, *, since=0):
     rows, pending, tensors = [], [], []
     prep = runner.manifest.preprocessing
 
@@ -79,12 +84,13 @@ def window_scores(record, datasets, runner, visible, unit, batch_size):
             pending.clear()
 
     for segment_start, segment_end in record.segments:
-        first = iridia.align(max(segment_start, iridia.CALIBRATION_SAMPLES))
+        context_start = max(segment_start, iridia.CALIBRATION_SAMPLES, since)
+        first = iridia.align(context_start)
         limit = min(visible, segment_end)
         for start in range(first, limit - iridia.WINDOW_SAMPLES + 1, iridia.STRIDE_SAMPLES):
             end = start + iridia.WINDOW_SAMPLES
             left, right = prep.input_range(start)
-            ready = left >= max(segment_start, iridia.CALIBRATION_SAMPLES) and right <= limit
+            ready = left >= context_start and right <= limit
             interval = (left, right) if ready else (start, end)
             values = iridia.read_spans(datasets, record.spans(*interval), "I")
             core = values[start - interval[0]:end - interval[0]]
@@ -114,7 +120,8 @@ def capture(args):
     if model.source_waveform_unit is None or model.score_semantics != "af_logit":
         raise ValueError("benchmark capture requires trained AF logits with a declared source waveform unit")
     split_id, groups = load_assignments(args.split_manifest, args.metadata)
-    policy = capture_policy(args.visible_seconds, args.annotation_tolerance_seconds)
+    policy = capture_policy(args.visible_seconds, args.annotation_tolerance_seconds, args.since_seconds)
+    since = args.since_seconds * iridia.FS
     runner = ECGFounderRunner(model, args.device)
     policy["inference"] = {"producer_version": runner.producer_version, "batch_size": args.batch_size}
     meta = {
@@ -144,8 +151,9 @@ def capture(args):
             edge = record.parts[-1].end
             visible = min(edge, args.visible_seconds * iridia.FS) if args.visible_seconds else edge
             with iridia.open_waveforms(record) as datasets:
-                mask = benchmark_mask(record, datasets, visible)
-                windows = window_scores(record, datasets, runner, visible, model.source_waveform_unit, args.batch_size)
+                mask = benchmark_mask(record, datasets, visible, since=since)
+                windows = window_scores(record, datasets, runner, visible, model.source_waveform_unit,
+                                        args.batch_size, since=since)
             if not mask:
                 raise ValueError(f"independent mask is empty for {assignment.record_id}")
             references = reference_support(record, annotation, mask, args.annotation_tolerance_seconds)
@@ -168,7 +176,8 @@ def main(argv=None):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--split", choices=("validation", "test"), required=True)
     parser.add_argument("--frozen", type=Path)
-    parser.add_argument("--visible-seconds", type=int)
+    parser.add_argument("--since-seconds", type=int, default=0, help="inclusive record-relative capture start")
+    parser.add_argument("--visible-seconds", type=int, help="exclusive record-relative capture end")
     parser.add_argument("--annotation-tolerance-seconds", required=True, type=float)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--batch-size", type=int, default=16)

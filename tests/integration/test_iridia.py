@@ -266,6 +266,9 @@ def test_benchmark_mask_keeps_waveform_despite_model_abstention(tmp_path, monkey
     with iridia_af.open_waveforms(record) as waveforms:
         mask = benchmark_mask(record, waveforms, visible)
         rows = window_scores(record, waveforms, Runner(), visible, "mV", 2)
+        assert benchmark_mask(record, waveforms, visible, since=8400) == [[42, 45], [46, 70]]
+        bounded = window_scores(record, waveforms, Runner(), visible, "mV", 2, since=8400)
+    assert all(row["sample_start"] >= 8400 for row in bounded)
     assert mask == [[30, 45], [46, 70]]
     assert rows[0]["score"] is None and rows[0]["abstention_reason"] == "unavailable_guard"
     assert any(row["score"] == 0.25 for row in rows)
