@@ -96,6 +96,9 @@ class StateStore:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
         try:
+            # Older SQLite initializes this virtual table against sqlite_schema
+            # on first use. Do so before the tool authorizer rejects writes.
+            self.db.execute("SELECT value FROM json_each('[]')").fetchall()
             migrate(self.db, (
                 Migration(1, "initial", (DDL, PROJECTION_DDL, AF_DDL, RULE_DDL)),
                 Migration(2, "operational-event-versions", (OPERATIONAL_EVENT_DDL,)),

@@ -11,11 +11,19 @@ from agent.core.plan_schema import Plan, PlanStep
 from agent.core.contracts import Task, ToolResult
 from agent.reactive.pipeline import query_state
 from agent.repositories.sqlite_state_repository import StateStore
+from agent.repositories.tool_access import tool_read_access
 from agent.tools.registry import TOOLS
 
 
 ANCHOR = "2025-01-01T00:00:00Z"
 LATEST = "get_latest_window"
+
+
+def test_sqlite_json_table_is_readable_on_a_fresh_guarded_connection(tmp_path):
+    path = tmp_path / "tool-access.sqlite3"
+    with StateStore(path) as store:
+        with tool_read_access(store.db, lambda: False):
+            assert [row[0] for row in store.db.execute("SELECT value FROM json_each(?)", ('[1, 2]',))] == [1, 2]
 
 
 def test_retries_only_a_transient_lock_under_one_evidence_cutoff(tmp_path, monkeypatch):
