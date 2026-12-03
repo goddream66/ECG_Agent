@@ -1,0 +1,125 @@
+"""Window-level AF evidence contracts and deterministic detection."""
+
+from dataclasses import asdict, dataclass
+from math import isfinite
+
+from .schema import stable_id
+
+
+@dataclass(frozen=True)
+class AFProfile:
+    profile_id: str
+    version: str
+    activation_windows: int
+    activation_seconds: float
+    termination_windows: int
+    termination_seconds: float
+    stability_seconds: float
+    activation_coverage: float = 1.0
+    termination_coverage: float = 1.0
+    mode: str = "label"
+    score_semantics: str | None = None
+    score_threshold: float | None = None
+    producer: str | None = None
+    producer_version: str | None = None
+    allow_caution: bool = False
+    allowed_lateness_seconds: float = 0
+    allow_reopen: bool = True
+
+    def __post_init__(self):
+        if not self.profile_id or not self.version:
+            raise ValueError("AF profile ID and version are required")
+        for value in (self.activation_windows, self.termination_windows):
+            if type(value) is not int or value < 1:
+                raise ValueError("confirmation counts must be positive integers")
+        for value in (self.activation_seconds, self.termination_seconds, self.stability_seconds,
+                      self.allowed_lateness_seconds):
+            if type(value) not in (float, int) or not isfinite(value) or value < 0:
+                raise ValueError("durations must be finite and nonnegative")
+        for value in (self.activation_coverage, self.termination_coverage):
+            if type(value) not in (float, int) or not 0 < value <= 1:
+                raise ValueError("coverage must be in (0, 1]")
+        if self.mode not in ("label", "score"):
+            raise ValueError("AF detection mode must be label or score")
+        if self.mode == "score" and not (
+            self.producer and self.producer_version and self.score_semantics
+            and type(self.score_threshold) in (int, float) and isfinite(self.score_threshold)
+        ):
+            raise ValueError("score mode requires a producer, version, semantics and frozen threshold")
+
+    @property
+    def key(self):
+        settings = asdict(self)
+        # Preserve the identity of profiles saved before these options were introduced.
+        if not self.allowed_lateness_seconds:
+            settings.pop("allowed_lateness_seconds")
+        if self.allow_reopen is True:
+            settings.pop("allow_reopen")
+        return stable_id(settings)
+
+
+@dataclass(frozen=True)
+class RhythmObservation:
+    observation_id: str
+    window_id: str
+    producer: str
+    producer_version: str
+    quality: str
+    label: str | None = None
+    score: float | None = None
+    score_semantics: str | None = None
+    status: str = "success"
+    supersedes: str | None = None
+
+    def __post_init__(self):
+        for value in (self.observation_id, self.window_id, self.producer, self.producer_version):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("rhythm observation requires IDs and producer provenance")
+        if self.quality not in ("usable", "usable_with_caution", "unusable", "unknown"):
+            raise ValueError("invalid rhythm quality")
+        if self.label not in (None, "AF_suspected", "non_AF_or_other", "indeterminate", "analysis_unavailable"):
+            raise ValueError("invalid rhythm label")
+        if self.status not in ("success", "failed", "retracted"):
+            raise ValueError("invalid rhythm observation status")
+        if self.score is not None and (
+            type(self.score) not in (int, float) or not isfinite(self.score)
+        ):
+            raise ValueError("rhythm score must be finite")
+
+
+def assess(window, observations, profile):
+    active = [item for item in observations if item.status != "retracted"]
+    qualities = {"usable", "usable_with_caution"} if profile.allow_caution else {"usable"}
+    labels = set()
+    for item in active:
+        if item.status != "success" or item.quality not in qualities:
+            continue
+        if profile.mode == "label":
+            if item.label is not None:
+                labels.add(item.label)
+        elif (
+            (item.producer, item.producer_version) == (profile.producer, profile.producer_version)
+            and item.score_semantics == profile.score_semantics and item.score is not None
+        ):
+            labels.add("AF_suspected" if item.score >= profile.score_threshold else "non_AF_or_other")
+    if window["measurement"]["quality"] not in qualities:
+        status, reason = "not_evaluable", "signal_quality"
+    elif "indeterminate" in labels or {"AF_suspected", "non_AF_or_other"} <= labels:
+        status, reason = "indeterminate", "ambiguous_or_conflicting_rhythm"
+    elif "AF_suspected" in labels:
+        status, reason = "candidate", "primary_rhythm_support"
+    elif "non_AF_or_other" in labels:
+        status, reason = "not_candidate", "eligible_primary_rhythm_negative"
+    elif any(item.status == "failed" for item in active):
+        status, reason = "failed", "rhythm_processing_failed"
+    else:
+        status, reason = "not_evaluable", "missing_eligible_primary_rhythm"
+    ids = sorted(item.observation_id for item in observations)
+    assessment_id = stable_id("af-assessment-v1", window["window_id"], profile.key, ids, status, reason)
+    return {
+        "assessment_id": assessment_id, "window_id": window["window_id"], "status": status,
+        "reason": reason, "observation_ids": ids, "start": window["start"], "end": window["end"],
+        "candidate_id": stable_id("af-candidate-v1", assessment_id) if status == "candidate" else None,
+        "stream_key": [window["record_id"], window.get("stream_segment_id"), window["lead"], window["time_basis"]],
+        "sample_start": window["sample_start"], "gap": window["gap_since"] is not None,
+    }
