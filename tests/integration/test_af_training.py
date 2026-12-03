@@ -1,3 +1,4 @@
+import csv
 import json
 from pathlib import Path
 
@@ -6,9 +7,11 @@ import numpy as np
 import pytest
 
 from agent.data.assets import sha256
-from agent.evaluation import capture_af
+from agent.evaluation import af_latency, capture_af
+from agent.evaluation.af_benchmark import select_config
 from agent.evaluation.patient_split import main as split_main
 from agent.processing.ecgfounder_model import ECGFounderModelManifest, ECGFounderRunner
+from agent.schema import encode
 from agent.training import train_af_head
 
 
@@ -33,9 +36,9 @@ def test_training_exports_replay_artifact_and_does_not_read_test_waveform(tmp_pa
     split = tmp_path / "split_manifest.csv"
     split_main(["--metadata", str(metadata), "--records", str(tmp_path), "--output", str(split),
                 "--version", "fixture-v1", "--seed", "3", "--fractions", "1/3", "1/3", "1/3"])
-    import csv
     with split.open(newline="", encoding="utf-8") as file:
-        held_out, = [row["record_id"] for row in csv.DictReader(file) if row["split"] == "test"]
+        assignments = {row["split"]: row["record_id"] for row in csv.DictReader(file)}
+    held_out = assignments["test"]
     (tmp_path / held_out / f"{held_out}_ecg_00.h5").unlink()
 
     class FeatureFixture(torch.nn.Module):
@@ -81,3 +84,29 @@ def test_training_exports_replay_artifact_and_does_not_read_test_waveform(tmp_pa
     monkeypatch.setattr(capture_af, "capture_record", unexpected_capture)
     assert capture_af.main(command) == 0
     assert sha256(capture) == digest
+
+    settings = {
+        "activation_cells": 2, "activation_seconds": 10, "termination_cells": 2, "termination_seconds": 10,
+        "known_negative_bridge_seconds": 0, "score_threshold": report["validation"]["threshold"],
+    }
+    frozen = tmp_path / "frozen.json"
+    frozen.write_text(encode(select_config(capture, [settings], 0.5)), encoding="utf-8")
+    timing = tmp_path / "latency"
+    assert af_latency.main([
+        "--metadata", str(metadata), "--records", str(tmp_path), "--split-manifest", str(split),
+        "--model-manifest", str(output / "model_manifest.json"), "--frozen", str(frozen),
+        "--output", str(timing), "--split", "validation", "--record", assignments["validation"],
+    ]) == 0
+    result = json.loads((timing / "report.json").read_text())
+    assert result["processing_temporal_mode"] == "bounded_lookahead"
+    assert result["scored_windows"] == 15
+    trace = [json.loads(line) for line in (timing / "timing.jsonl").read_text().splitlines()]
+    observations = [row for row in trace if row["type"] == "rhythm_observation" and row["scored"]]
+    assert all(row["released_until_sample"] == row["required_input_end_sample"] for row in observations)
+    assert all(row["required_input_end_replay_seconds"] < row["evidence_available_replay_seconds"]
+               for row in observations)
+    assert result["matched_events"] == 1
+    match, = result["matches"]
+    assert 0 < match["first_detection_latency_seconds"] < match["episode_confirmation_latency_seconds"]
+    # Mixed votes at the transition interrupt the episode without a confirmed termination.
+    assert "termination_decision" not in match

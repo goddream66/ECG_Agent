@@ -80,20 +80,7 @@ def ingest_iridia(store, args):
                              continuity_audit=args.continuity_audit)
     scope = record.patient_id, args.stream
     engine = ProactiveEngine(store, MonitoringProfile(stride_seconds=5))
-    source = f"{record.directory}\x1f" + encode([record.checksum, args.start, args.lead, args.unit])
-    with store.transaction(write=True):
-        store.bind_manifest(scope, args.record, record.checksum, {
-            "source_record_start_time": record.source_record_start_time,
-            "time_semantics": "shifted", "parts": [asdict(part) for part in record.parts],
-            "lead_order": ["I", "II"], "sampling_rate_hz": iridia.FS,
-            "calibration": {"stream_sample_start": 0, "stream_sample_end": iridia.CALIBRATION_SAMPLES},
-            "segment_tails": record.tails(), "gaps": record.gaps,
-            "continuity_audit_ref": record.continuity_audit_ref,
-        })
-        store.bind_record(scope, args.record, encode({
-            "start": args.start, "fs": float(iridia.FS), "unit": args.unit,
-            "lead": args.lead, "source": str(record.directory),
-        }))
+    source = bind_iridia_source(store, record, scope, args)
     cursor = store.checkpoint(scope, source)
     watermark_source = source + "\x1fwatermark"
     available = record.parts[-1].end
@@ -124,3 +111,22 @@ def ingest_iridia(store, args):
     if args.rhythm_model_manifest:
         result["rhythm"] = replay_iridia_rhythm(store, record, scope, args, watermark)
     return result
+
+
+def bind_iridia_source(store, record, scope, args):
+    checksum = record.checksum
+    source = f"{record.directory}\x1f" + encode([checksum, args.start, args.lead, args.unit])
+    with store.transaction(write=True):
+        store.bind_manifest(scope, record.record_id, checksum, {
+            "source_record_start_time": record.source_record_start_time,
+            "time_semantics": "shifted", "parts": [asdict(part) for part in record.parts],
+            "lead_order": ["I", "II"], "sampling_rate_hz": iridia.FS,
+            "calibration": {"stream_sample_start": 0, "stream_sample_end": iridia.CALIBRATION_SAMPLES},
+            "segment_tails": record.tails(), "gaps": record.gaps,
+            "continuity_audit_ref": record.continuity_audit_ref,
+        })
+        store.bind_record(scope, record.record_id, encode({
+            "start": args.start, "fs": float(iridia.FS), "unit": args.unit,
+            "lead": args.lead, "source": str(record.directory),
+        }))
+    return source

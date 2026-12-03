@@ -1,15 +1,17 @@
 """Fixed-grid windows over the adapter's verified continuity segments."""
 
+from contextlib import nullcontext
+
 from agent.data.adapters.iridia_af import CALIBRATION_SAMPLES, FS, NAMESPACE, STRIDE_SAMPLES, VERSION
 from agent.data.adapters.iridia_af import WINDOW_PROFILE, WINDOW_SAMPLES, align, open_waveforms, read_spans
 from agent.schema import SignalWindow, stable_id
 
-def iridia_windows(record, *, stream, start, lead, unit, cursor=0, visible_until=None):
+def iridia_windows(record, *, stream, start, lead, unit, cursor=0, visible_until=None, datasets=None):
     """Read full windows on the fixed record grid, using only released samples."""
     if cursor < 0 or cursor % STRIDE_SAMPLES:
         raise ValueError("IRIDIA-AF checkpoint is off the window grid")
     checksum = record.checksum
-    with open_waveforms(record) as datasets:
+    with (open_waveforms(record) if datasets is None else nullcontext(datasets)) as datasets:
         gap_before = {end: (start, end) for start, end in record.gaps}
         for segment_start, segment_end in record.segments:
             segment = stable_id(checksum, segment_start)

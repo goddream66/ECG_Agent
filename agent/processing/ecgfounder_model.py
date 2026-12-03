@@ -111,6 +111,13 @@ class ECGFounderRunner:
             raise ValueError("the selected CUDA device is unavailable")
         self.runtime = {"torch": str(torch.__version__), "device": str(self.device),
                         "numpy": np.__version__}
+        if self.device.type == "cuda":
+            self.runtime.update(
+                cuda=torch.version.cuda, cudnn=torch.backends.cudnn.version(),
+                gpu_name=torch.cuda.get_device_name(self.device),
+                compute_capability=list(torch.cuda.get_device_capability(self.device)),
+                cudnn_allow_tf32=torch.backends.cudnn.allow_tf32,
+            )
         try:
             self.model = torch.jit.load(str(manifest.artifact_path), map_location=self.device).eval()
         except RuntimeError as exc:

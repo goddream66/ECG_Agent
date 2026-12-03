@@ -278,6 +278,13 @@ class AFRepository:
             ((*scope, key, end) for end in boundaries),
         )
 
+    def episode_versions_after(self, scope, key, cursor):
+        return self.db.execute(
+            """SELECT rowid AS sequence, body FROM af_episode_versions
+               WHERE patient=? AND stream=? AND profile_key=? AND rowid>? ORDER BY rowid""",
+            (*scope, key, cursor),
+        )
+
     def episode_heads(self, scope, key, left, right):
         rows = self.db.execute(
             """SELECT v.body FROM af_episode_heads h JOIN af_episode_versions v

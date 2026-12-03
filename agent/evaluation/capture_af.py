@@ -165,9 +165,14 @@ def start_runner(model, device, threads):
     return runner
 
 
-def init_worker(model, device, threads):
+def init_worker(model, device, threads, devices, producer_version):
     global worker_runner
+    if devices is not None:
+        import torch
+        torch.cuda.set_device(devices.get(timeout=30))
     worker_runner = start_runner(model, device, threads)
+    if worker_runner.producer_version != producer_version:
+        raise ValueError("parallel capture workers require the same model and compute runtime")
 
 
 def capture_in_worker(args, record, annotation, assignment):
@@ -181,9 +186,17 @@ def collect_cohort(args, assignments, runner, checkpoint):
             if not checkpoint.contains(record.record_id, record.checksum):
                 checkpoint.save(collect_record(args, record, annotation, runner, assignment))
         return
-    with ProcessPoolExecutor(max_workers=args.workers, mp_context=get_context("spawn"),
-                             initializer=init_worker,
-                             initargs=(runner.manifest, args.device, args.inference_threads)) as pool:
+    context = get_context("spawn")
+    devices = None
+    if args.device == "cuda":
+        if args.workers > runner.torch.cuda.device_count():
+            raise ValueError("parallel CUDA capture requires one visible GPU per worker")
+        devices = context.Queue()
+        for index in range(args.workers):
+            devices.put(index)
+    with ProcessPoolExecutor(max_workers=args.workers, mp_context=context, initializer=init_worker,
+                             initargs=(runner.manifest, args.device, args.inference_threads, devices,
+                                       runner.producer_version)) as pool:
         # Inspect inputs before reusing a stored result, including after an interruption.
         futures = set()
         for assignment in assignments:
@@ -205,8 +218,8 @@ def capture(args):
         raise ValueError("batch size must be between 1 and 256")
     if args.workers < 1 or (args.inference_threads is not None and args.inference_threads < 1):
         raise ValueError("workers and inference threads must be positive")
-    if args.workers > 1 and (args.device != "cpu" or args.inference_threads is None):
-        raise ValueError("parallel capture requires CPU inference and explicit --inference-threads")
+    if args.workers > 1 and args.inference_threads is None:
+        raise ValueError("parallel capture requires explicit --inference-threads")
     model = ECGFounderModelManifest.load(args.model_manifest)
     if model.source_waveform_unit is None or model.score_semantics != "af_logit":
         raise ValueError("benchmark capture requires trained AF logits with a declared source waveform unit")
@@ -251,7 +264,7 @@ def main(argv=None):
     parser.add_argument("--annotation-tolerance-seconds", required=True, type=float)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--batch-size", type=int, default=16)
-    parser.add_argument("--workers", type=int, default=1, help="parallel CPU record workers")
+    parser.add_argument("--workers", type=int, default=1, help="parallel record workers (one visible GPU per CUDA worker)")
     parser.add_argument("--inference-threads", type=int, help="PyTorch CPU threads per worker")
     args = parser.parse_args(argv)
     try:
