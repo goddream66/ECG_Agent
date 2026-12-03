@@ -1,0 +1,19 @@
+{
+  "rule_set_id": "waveform_delivery_review",
+  "version": "1.0",
+  "rules": [
+    {
+      "rule_id": "RE_DQ_003",
+      "version": "1.0",
+      "enabled": true,
+      "source_type": "waveform_delivery",
+      "condition": {
+        "field": "delivery.status",
+        "operator": "eq",
+        "value": "interrupted"
+      },
+      "action": "request_data_quality_review",
+      "task_intent": "investigate_waveform_delivery"
+    }
+  ]
+}

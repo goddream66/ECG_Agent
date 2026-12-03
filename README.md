@@ -93,4 +93,16 @@ python -m agent.cli --db runtime/state.sqlite3 monitor --patient p001 --stream l
 
 在 Hong 运行时，代码放在 `/home/gaojiajun/ECG_Agent`。原始数据、SQLite 数据库和实验输出放在 `/data/1shared/gaojiajun/ECG_Agent`，并用 `--db` 指定数据库路径。项目仓库为 [goddream66/ECG_Agent](https://github.com/goddream66/ECG_Agent)。
 
-信号接入在 `agent/data.py`，波形测量在 `agent/encoder.py`，主动监测在 `agent/proactive.py`，查询与证据验证在 `agent/core.py`，持久化在 `agent/state.py`。设计决策和后续验收见 [待细化设计](docs/待细化设计.md)。
+实验工作流从本地开始。先在本地修改和测试代码，需要在 Hong 做实验时，把本次实验代码提交到 GitHub 项目，再从 Hong 上 `/home/gaojiajun` 下的代码检出中拉取并运行对应提交。记录 Git 提交号。数据集、运行数据库、检查点、日志和实验结果统一放在 `/data/1shared/gaojiajun/ECG_Agent` 下。
+
+信号接入在 `agent/ingestion` 和 `agent/streaming`，波形测量在 `agent/processing`，主动监测在 `agent/proactive`，查询与证据验证在 `agent/core`，持久化在 `agent/repositories`。设计决策和后续验收见 [待细化设计](docs/待细化设计.md)。
+
+## 架构与设计对照
+
+[架构说明](docs/architecture.md) 对照 md 目录中的 13 份规范，列出了模块边界、规则回放和离线事件评价入口，以及真实数据验收前仍需核实的事项。
+
+[分模块改进设计](md/improvement/00_Architecture_and_Roadmap.md) 将 VitalAgent 和通用 Agent 架构映射到现有代码，覆盖信号与 AF、主动监测、问答工具、指南与 Judge，以及 Hong 对照实验。
+
+问答入口 `python -m agent.cli ask --help` 支持固定模板、模型路由和有界补查。模型只返回意图，调用方需要传入患者、流、事件时间和证据截止时间。历史告警解释也可直接使用 `query alert-detail`。
+
+康复报告可通过 `rehab-review --schema-version hf-rehab-review-2` 选择多窗证据包，生成的报告可继续用于 `rehab-judge-run`。离线运行和评测清单见 [评测协议](md/improvement/05_Evaluation_and_Hong_Experiments.md)。

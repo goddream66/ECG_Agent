@@ -10,9 +10,15 @@ dependencies = ["numpy>=1.26,<3", "scipy>=1.11,<2", "wfdb>=4.2,<5", "h5py>=3.10,
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10"]
+model = ["torch>=2.6,<3"]
+signal-evaluation = ["neurokit2>=0.2,<0.4"]
 
 [project.scripts]
 ecg-agent = "agent.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["agent*"]
+
+[tool.setuptools.package-data]
+"agent.proactive.rules" = ["*.json"]
+"agent.guidelines" = ["*.json"]
