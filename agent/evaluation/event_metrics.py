@@ -9,6 +9,11 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 
+UNMATCHED_PREDICTION_REASONS = (
+    "competing_eligible_match", "overlap_below_match_iou", "only_censored_reference_overlap", "no_reference_overlap",
+)
+
+
 def normalize(intervals):
     result = []
     for start, end in sorted(intervals):
@@ -69,6 +74,8 @@ def score_episodes(predictions, references, benchmark_mask, iou_threshold, *, sy
     n, m = len(pids), len(rids)
     scores = np.zeros((n, m))
     cardinality_weight = min(n, m) + 1
+    pred_duration = {pid: duration(support) for pid, support in pred.items()}
+    ref_duration = {rid: duration(support) for rid, support in ref.items()}
     predicted_overlap = dict.fromkeys(pids, 0)
     reference_overlap = dict.fromkeys(rids, 0)
     for i, pid in enumerate(pids):
@@ -77,7 +84,7 @@ def score_episodes(predictions, references, benchmark_mask, iou_threshold, *, sy
             if shared:
                 predicted_overlap[pid] += 1
                 reference_overlap[rid] += 1
-            iou = shared / (duration(pred[pid]) + duration(ref[rid]) - shared)
+            iou = shared / (pred_duration[pid] + ref_duration[rid] - shared)
             if iou >= iou_threshold:
                 scores[i, j] = cardinality_weight + iou
     matches = [
@@ -85,6 +92,21 @@ def score_episodes(predictions, references, benchmark_mask, iou_threshold, *, sy
         for i, j in zip(*linear_sum_assignment(scores, maximize=True)) if scores[i, j] > 0
     ] if n and m else []
     matched = len(matches)
+    matched_ids = {match["prediction_id"] for match in matches}
+    censored_support = normalize(part for item in references if item.get("censored") for part in item["intervals"])
+    reasons = dict.fromkeys(UNMATCHED_PREDICTION_REASONS, 0)
+    for index, pid in enumerate(pids):
+        if pid in matched_ids:
+            continue
+        if scores[index].any():
+            reason = "competing_eligible_match"
+        elif predicted_overlap[pid]:
+            reason = "overlap_below_match_iou"
+        elif next(intersection(pred[pid], censored_support), None) is not None:
+            reason = "only_censored_reference_overlap"
+        else:
+            reason = "no_reference_overlap"
+        reasons[reason] += 1
     pred_objects = {item["id"]: item for item in predictions}
     ref_objects = {item["id"]: item for item in references}
     errors = {"onset": [], "termination": []}
@@ -106,6 +128,9 @@ def score_episodes(predictions, references, benchmark_mask, iou_threshold, *, sy
     eligible_seconds = duration(intersection(normalize(system_eligible), mask)) if system_eligible is not None else None
     return {
         "matches": matches, "tp": matched, "fp": n - matched, "fn": m - matched,
+        "predicted_episode_count": n, "reference_episode_count": m, "matched_episode_count": matched,
+        "unmatched_prediction_reasons": reasons,
+        "duplicate_event_rate": reasons["competing_eligible_match"] / n if n else None,
         "reference_events_with_multiple_prediction_overlaps": sum(count > 1 for count in reference_overlap.values()),
         "prediction_events_with_multiple_reference_overlaps": sum(count > 1 for count in predicted_overlap.values()),
         "boundary_support_errors": {boundary: summarize_boundaries(values) for boundary, values in errors.items()},

@@ -5,7 +5,7 @@ from math import isfinite
 
 import numpy as np
 
-from .event_metrics import score_episodes, summarize_boundaries
+from .event_metrics import UNMATCHED_PREDICTION_REASONS, score_episodes, summarize_boundaries
 
 
 COUNT_KEYS = (
@@ -82,8 +82,16 @@ def score_records(records, iou_threshold, *, bootstrap_iterations=0, seed=0):
         ])
     for key in ("tp", "fp", "fn"):
         totals[key] = int(totals[key])
+    reasons = {
+        reason: sum(row["unmatched_prediction_reasons"][reason] for row in details)
+        for reason in UNMATCHED_PREDICTION_REASONS
+    }
+    predicted = totals["tp"] + totals["fp"]
     return {
         "patients": len(patients), "records": len(details), **totals, **summary, "iou_threshold": iou_threshold,
+        "predicted_episode_count": predicted, "reference_episode_count": totals["tp"] + totals["fn"],
+        "matched_episode_count": totals["tp"], "unmatched_prediction_reasons": reasons,
+        "duplicate_event_rate": ratio(reasons["competing_eligible_match"], predicted),
         "boundary_support_errors": boundaries,
         "system_abstained_seconds": totals["benchmark_scored_seconds"] - totals["system_analysis_eligible_seconds"],
         "reference_events_with_multiple_prediction_overlaps": sum(

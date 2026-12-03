@@ -49,3 +49,17 @@ def test_boundary_error_requires_observed_matched_points():
     assert "termination_support_error_seconds" not in report["matches"][0]
     assert report["boundary_support_errors"]["onset"]["mae"] == 2
     assert report["boundary_support_errors"]["termination"]["count"] == 0
+
+def test_unmatched_predictions_distinguish_overlap_competition_and_censoring():
+    predictions = [
+        episode("match", 0, 10), episode("competitor", 1, 10), episode("weak", 8, 12),
+        episode("partial", 40, 51), episode("no_annotation", 70, 80),
+    ]
+    references = [episode("scored", 0, 10), dict(episode("censored", 40, 60), censored=True)]
+    result = score_episodes(predictions, references, [[0, 100]], 0.5)
+    assert (result["tp"], result["fp"], result["fn"]) == (1, 4, 0)
+    assert result["unmatched_prediction_reasons"] == {
+        "competing_eligible_match": 1, "overlap_below_match_iou": 1,
+        "only_censored_reference_overlap": 1, "no_reference_overlap": 1,
+    }
+    assert result["duplicate_event_rate"] == 0.2

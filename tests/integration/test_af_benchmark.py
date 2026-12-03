@@ -7,6 +7,7 @@ import pytest
 from agent.data.assets import sha256
 from agent.evaluation.af_benchmark import held_out_report, load_frozen, select_config
 from agent.evaluation.capture_checkpoint import CaptureCheckpoint
+from agent.evaluation.window_metrics import count_windows, summarize_windows
 from agent.schema import encode
 
 
@@ -55,6 +56,10 @@ def test_validation_freeze_rejects_other_protocols_and_overlapping_patients(tmp_
     report = held_out_report(test, frozen, bootstrap_iterations=10)
     assert report["tp"] == 1 and report["fp"] == report["fn"] == 0
     assert report["system_coverage"] == 1
+    assert report["reference_episode_count"] == report["predicted_episode_count"] == 1
+    assert report["window_metrics"]["tp"] == 6
+    assert report["window_metrics"]["coverage"] == 1
+    assert report["record_metrics"][0]["window_metrics"]["tp"] == 6
     assert report["bootstrap"]["intervals"]["event_f1"]["percentile_95"] == [1.0, 1.0]
     with test.open("a", encoding="utf-8") as file:
         file.write("\n")
@@ -113,3 +118,25 @@ def test_capture_checkpoint_resumes_and_publishes_records_in_split_order(tmp_pat
     with closing(CaptureCheckpoint(destination, header, records)) as resumed:
         with pytest.raises(ValueError, match="checkpoint checksum changed"):
             resumed.contains("b", "b-source")
+
+def test_window_metrics_keep_abstentions_and_exclude_boundary_and_censored_windows():
+    record = {
+        "benchmark_mask": [[0, 30], [35, 70]],
+        "references": [{"intervals": [[5, 20]]}, {"intervals": [[40, 50]], "censored": True}],
+        "windows": [
+            {"sample_start": start * 200, "score": score, "raw_quality": quality}
+            for start, score, quality in [
+                (0, 1, "usable"), (5, 1, "usable"), (10, None, "unusable"), (15, 1, "usable"),
+                (20, 1, "usable"), (25, 1, "usable"), (35, -1, "usable"), (40, 1, "usable"),
+                (50, -1, "usable"), (55, None, "usable"),
+            ]
+        ],
+    }
+    stats = summarize_windows(count_windows(record, threshold=0))
+    assert stats["input_window_count"] == 10
+    assert stats["tp"] == stats["tn"] == stats["fp"] == stats["af_abstained"] == stats["non_af_abstained"] == 1
+    assert stats["excluded_outside_mask"] == 1
+    assert stats["excluded_reference_boundary_or_censoring"] == 4
+    assert stats["coverage"] == 3 / 5
+    assert stats["sensitivity_on_scored_windows"] == 1
+    assert stats["sensitivity_including_af_abstention"] == 0.5

@@ -1,6 +1,7 @@
 """Offline AF cohort threshold selection and held-out scoring."""
 
 import argparse
+from collections import Counter
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -15,6 +16,7 @@ from agent.schema import encode, shift, stable_id
 from agent.state.temporal_aggregation import seconds
 from .cohort_metrics import score_records
 from .event_metrics import normalize
+from .window_metrics import count_windows, summarize_windows
 
 
 ORIGIN = "2000-01-01T00:00:00+00:00"
@@ -193,16 +195,29 @@ def held_out_report(capture, frozen, *, bootstrap_iterations=1000, seed=0):
         raise ValueError("the test capture was not bound to this protocol before score acquisition")
     validation_patients = set(frozen["validation_patients"])
     selected = frozen["selected"]["config"]
+    window_totals = Counter()
+    window_records = {}
 
     def predictions():
         for item in test.records():
             if item["patient_id"] in validation_patients:
                 raise ValueError("the held-out cohort overlaps validation patients")
-            yield prediction_record(item, selected)
+            prediction = prediction_record(item, selected)
+            counts = count_windows(item, selected["score_threshold"])
+            window_records[item["record_id"]] = summarize_windows(counts)
+            window_totals.update(counts)
+            yield prediction
 
     report = score_records(predictions(), frozen["iou_threshold"], bootstrap_iterations=bootstrap_iterations,
                            seed=seed)
+    for record in report["record_metrics"]:
+        record["window_metrics"] = window_records[record["record_id"]]
+    window_summary = summarize_windows(dict(window_totals)) | {
+        "label_policy": "complete_window_in_independent_mask_and_uncensored_af_or_outside_all_reference_af",
+        "score_threshold": selected["score_threshold"],
+    }
     return report | {
+        "window_metrics": window_summary,
         "selection_protocol_sha256": frozen["protocol_sha256"], "test_capture_sha256": test.checksum,
         "validation_capture_sha256": frozen["validation_capture_sha256"],
         "latency_status": "not_measured_offline_batch_capture",
