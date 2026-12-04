@@ -33,7 +33,10 @@ PROMPT = (
     "screen as supporting evidence. Prefer defer if evidence is conflicting or insufficient. "
     "Do not diagnose, prescribe, or give any other advice. Return a JSON object with decision "
     "propose_af_review or defer, reason sustained_support, conflicting_evidence, or insufficient_evidence, "
-    "and evidence_ids containing only IDs from the input. A proposal must cite all three supporting windows."
+    "and evidence_ids containing only IDs from the input. A proposal must cite all three supporting windows. "
+    'Use exactly these three JSON keys. Examples: {"decision":"propose_af_review","reason":"sustained_support",'
+    '"evidence_ids":["e1","e2","e3"]} or {"decision":"defer","reason":"insufficient_evidence","evidence_ids":[]}. '
+    "Do not include Markdown or extra keys."
 )
 
 
@@ -89,30 +92,31 @@ def replay(windows, evidence, review, *, max_calls=None, write_trace):
     """Use only released ECG evidence in the Judge and score afterward."""
     previous = deque(maxlen=SUPPORT_WINDOWS)
     output, tally, pending = [], Counter(), None
-    last, asked, alerted = None, False, False
+    last, asked, alerted, judge_alerted = None, False, False, False
     for row in windows:
         start = row["offset_s"]
         edge = start + WINDOW_SECONDS
         raw = row["af_detection_layer"]["entry_positive"]
         if last is not None and start != last + WINDOW_SECONDS:
             previous.clear()
-            asked, alerted, pending = False, False, None
+            asked, alerted, judge_alerted, pending = False, False, False, None
         last = start
         positive = len(previous) == SUPPORT_WINDOWS and all(
             item is not None and item["release"] <= round(edge * FS) for item in previous
         )
-        if not positive:
-            asked, alerted, pending = False, False, None
+        if not previous or previous[-1] is None:
+            asked, alerted, judge_alerted, pending = False, False, False, None
         baseline = row["intervene"] and "af" in row["notified_event_types"]
+        duplicate = baseline and positive and judge_alerted
         alerted |= baseline
         add = bool(positive and pending is not None and pending <= edge and not alerted)
         if pending is not None and pending <= edge:
             pending = None
         if add:
-            alerted = True
+            alerted = judge_alerted = True
             tally["additional_af_alerts"] += 1
             write_trace({"type": "additional_alert", "release_offset_seconds": edge})
-        if positive and not alerted and not asked:
+        if positive and not asked:
             asked = True
             tally["eligible_runs"] += 1
             if max_calls is None or tally["calls"] < max_calls:
@@ -130,15 +134,20 @@ def replay(windows, evidence, review, *, max_calls=None, write_trace):
                     issue = None
                 elapsed = perf_counter() - started
                 tally[decision] += 1
-                if decision == "propose_af_review":
+                if decision == "propose_af_review" and not alerted:
                     pending = edge + WINDOW_SECONDS * max(1, ceil(elapsed / WINDOW_SECONDS))
                 write_trace({"type": "judge", "release_offset_seconds": edge, "decision": decision,
                              "elapsed_seconds": elapsed, "issue": issue})
             else:
                 tally["budget_skips"] += 1
         previous.append(evidence.get(round(start * FS)) if raw is True else None)
-        output.append(row | {"intervene": True, "notified_event_types": [*row["notified_event_types"], "af"]}
-                      if add else row)
+        if duplicate:
+            events = [event for event in row["notified_event_types"] if event != "af"]
+            tally["deduplicated_later_rule_alerts"] += 1
+            row = row | {"intervene": bool(events), "notified_event_types": events}
+        if add:
+            row = row | {"intervene": True, "notified_event_types": [*row["notified_event_types"], "af"]}
+        output.append(row)
     return output, tally
 
 
@@ -184,7 +193,7 @@ def run(args):
                             "off": metrics_off, "on": metrics_on})
             print(encode({"record": rec, "judge": dict(calls)}), flush=True)
     result = {
-        "protocol": "af-judge-additive-replay-1", "screening": args.screening, "frozen_config": identity,
+        "protocol": "af-judge-additive-replay-2", "screening": args.screening, "frozen_config": identity,
         "alert_scoring": PROTOCOL, "runtime_scope": "offline_research_replay",
         "model": endpoint.model, "model_version": endpoint.model_version, "judge": dict(attempts),
         "max_calls_per_record": args.max_calls, "records": details, "off": alert_rates(before), "on": alert_rates(after),
