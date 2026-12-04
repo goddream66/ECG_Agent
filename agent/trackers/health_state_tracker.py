@@ -53,9 +53,8 @@ def project_pending(store, scope):
             for component in components.values():
                 source_ids.extend(component["source_window_ids"])
             evidence_ids = [
-                row["object_id"] for window_id in dict.fromkeys(source_ids)
-                for row in repo.evidence_for_window(
-                    scope, window_id, through=target, until=state["as_of_event_time"],
+                row["object_id"] for row in repo.evidence_for_windows(
+                    scope, source_ids, through=target, until=state["as_of_event_time"],
                     available_by=state["as_of_availability_time"],
                 )
             ]

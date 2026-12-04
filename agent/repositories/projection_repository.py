@@ -197,14 +197,17 @@ class ProjectionRepository:
         row = self.db.execute("SELECT version FROM state_heads WHERE patient=? AND stream=?", scope).fetchone()
         return row["version"] if row else 0
 
-    def evidence_for_window(self, scope, window_id, *, through, until, available_by):
+    def evidence_for_windows(self, scope, window_ids, *, through, until, available_by):
         return self.db.execute(
-            """SELECT object_id FROM evidence_objects WHERE patient=? AND stream=? AND window_id=?
-               AND change_seq<=? AND event_end<=? AND available_at<=?
-               AND (object_type NOT IN ('af_episode_version','af_coverage_update') OR json_extract(body,'$.payload.decision_watermark')<=?)
-               AND (object_type!='alert_record_version' OR
-                    coalesce(json_extract(body,'$.payload.decision_watermark'),json_extract(body,'$.payload.event_time'))<=?)""",
-            (*scope, window_id, through, until, available_by, until, until),
+            """SELECT e.object_id FROM json_each(?) AS requested
+               CROSS JOIN evidence_objects e ON e.window_id=requested.value
+               WHERE e.patient=? AND e.stream=? AND e.change_seq<=? AND e.event_end<=? AND e.available_at<=?
+               AND (e.object_type NOT IN ('af_episode_version','af_coverage_update')
+                    OR json_extract(e.body,'$.payload.decision_watermark')<=?)
+               AND (e.object_type!='alert_record_version'
+                    OR coalesce(json_extract(e.body,'$.payload.decision_watermark'),
+                                json_extract(e.body,'$.payload.event_time'))<=?)""",
+            (encode(tuple(dict.fromkeys(window_ids))), *scope, through, until, available_by, until, until),
         )
 
     def changes(self, scope, after, through):
@@ -230,14 +233,16 @@ class ProjectionRepository:
         if job is None or job["target_change_seq"] != through:
             raise VersionConflict("projection job changed")
         evidence_ids = tuple(dict.fromkeys(evidence_ids))
-        for object_id in evidence_ids:
-            row = self.db.execute(
-                """SELECT 1 FROM evidence_objects WHERE object_id=? AND patient=? AND stream=?
-                   AND change_seq<=? AND event_end<=? AND available_at<=?""",
-                (object_id, *scope, through, snapshot["as_of_event_time"], snapshot["as_of_availability_time"]),
-            ).fetchone()
-            if row is None:
-                raise ValueError("snapshot references outside eligible evidence")
+        encoded_evidence = encode(evidence_ids)
+        eligibility = (*scope, through, snapshot["as_of_event_time"], snapshot["as_of_availability_time"])
+        eligible = self.db.execute(
+            """SELECT count(*) FROM json_each(?) AS requested
+               CROSS JOIN evidence_objects e ON e.object_id=requested.value
+               WHERE e.patient=? AND e.stream=? AND e.change_seq<=? AND e.event_end<=? AND e.available_at<=?""",
+            (encoded_evidence, *eligibility),
+        ).fetchone()[0]
+        if eligible != len(evidence_ids):
+            raise ValueError("snapshot references outside eligible evidence")
         version = expected_version + 1
         snapshot_id = stable_id("recorded", scope, version)
         committed = now()
@@ -254,8 +259,8 @@ class ProjectionRepository:
             snapshot_id, *scope, version, body["as_of_event_time"], body["as_of_availability_time"],
             committed, payload_hash(body), encode(body),
         ))
-        self.db.executemany("INSERT INTO state_snapshot_evidence VALUES (?,?)",
-                            ((snapshot_id, object_id) for object_id in evidence_ids))
+        self.db.execute("INSERT INTO state_snapshot_evidence SELECT ?, value FROM json_each(?)",
+                        (snapshot_id, encoded_evidence))
         self.db.execute(
             """INSERT INTO state_heads VALUES (?,?,?,?) ON CONFLICT(patient,stream) DO UPDATE SET
                version=excluded.version, snapshot_id=excluded.snapshot_id""", (*scope, version, snapshot_id),
@@ -344,7 +349,8 @@ class ProjectionRepository:
 
     def af_episode_evidence_ids(self, scope, references, *, until, available_by):
         rows = self.db.execute(
-            """SELECT DISTINCT e.object_id FROM evidence_objects e JOIN json_each(?) AS refs
+            """SELECT DISTINCT e.object_id FROM json_each(?) AS refs
+               CROSS JOIN evidence_objects e INDEXED BY af_episode_evidence_identity
                  ON json_extract(e.body,'$.payload.event_id')=json_extract(refs.value,'$.event_id')
                 AND json_extract(e.body,'$.payload.event_version')=json_extract(refs.value,'$.event_version')
                WHERE e.patient=? AND e.stream=? AND e.object_type='af_episode_version'
