@@ -1,0 +1,43 @@
+{
+  "rule_set_id": "specialty_research",
+  "version": "1.0",
+  "rules": [
+    {
+      "rule_id": "RE_SPECIALTY_ALERT",
+      "version": "1.0",
+      "enabled": true,
+      "source_type": "specialty_event",
+      "condition": {
+        "all": [
+          {"field": "event.event_type", "operator": "in", "value": [
+            "ventricular_couplet_suspected", "long_rr_suspected", "nsvt_suspected", "vt_suspected",
+            "vt_onset", "vfl_onset", "vf_onset"
+          ]},
+          {"field": "event.status", "operator": "in", "value": ["recorded", "active", "closed", "interrupted"]},
+          {"field": "event.has_effective_support", "operator": "eq", "value": true}
+        ]
+      },
+      "action": "raise_internal_alert",
+      "task_intent": "review",
+      "delivery_mode": "internal_only"
+    },
+    {
+      "rule_id": "RE_SPECIALTY_REVIEW",
+      "version": "1.0",
+      "enabled": true,
+      "source_type": "specialty_event",
+      "condition": {
+        "all": [
+          {"field": "event.event_type", "operator": "in", "value": [
+            "ventricular_couplet_suspected", "long_rr_suspected", "nsvt_suspected", "vt_suspected",
+            "vt_onset", "vfl_onset", "vf_onset"
+          ]},
+          {"field": "event.status", "operator": "in", "value": ["recorded", "active", "closed", "interrupted"]},
+          {"field": "event.has_effective_support", "operator": "eq", "value": true}
+        ]
+      },
+      "action": "create_agent_task",
+      "task_intent": "review_specialty_episode"
+    }
+  ]
+}

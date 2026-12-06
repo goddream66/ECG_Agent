@@ -1,0 +1,232 @@
+{
+  "corpus_version": "hf-rehab-1.0.0",
+  "sources": [
+    {
+      "guideline_id": "esc-cr-2026",
+      "title": "2026 ESC Guidelines on Cardiac Rehabilitation",
+      "publisher": "European Society of Cardiology",
+      "document_type": "guideline",
+      "version": "2026",
+      "published_on": "2026-08-28",
+      "url": "https://academic.oup.com/eurheartj/article/47/39/5631/8766284"
+    },
+    {
+      "guideline_id": "esc-af-2024",
+      "title": "2024 ESC Guidelines for the Management of Atrial Fibrillation",
+      "publisher": "European Society of Cardiology",
+      "document_type": "guideline",
+      "version": "2024",
+      "published_on": "2024-08-30",
+      "url": "https://doi.org/10.1093/eurheartj/ehae176"
+    },
+    {
+      "guideline_id": "jcs-jacr-cr-2021",
+      "title": "JCS/JACR 2021 Guideline on Rehabilitation in Patients With Cardiovascular Disease",
+      "publisher": "Japanese Circulation Society and Japanese Association of Cardiac Rehabilitation",
+      "document_type": "guideline",
+      "version": "2021",
+      "published_on": "2022-12-23",
+      "url": "https://www.jstage.jst.go.jp/article/circj/87/1/87_CJ-22-0234/_html/-char/en"
+    },
+    {
+      "guideline_id": "cn-hf-2024",
+      "title": "中国心力衰竭诊断和治疗指南2024",
+      "publisher": "中华医学会心血管病学分会等",
+      "document_type": "guideline",
+      "version": "2024",
+      "published_on": "2024-04-18",
+      "url": "https://csc.cma.org.cn/art/2024/4/18/art_619_56221.html"
+    },
+    {
+      "guideline_id": "cn-hf-cr-2020",
+      "title": "慢性心力衰竭心脏康复中国专家共识",
+      "publisher": "中国康复医学会心血管病预防与康复专业委员会",
+      "document_type": "expert_consensus",
+      "version": "2020",
+      "published_on": "2020-12-01",
+      "url": "https://doi.org/10.3760/cma.j.cn112138-20200309-00210"
+    }
+  ],
+  "clauses": [
+    {
+      "clause_id": "esc-cr-2026-af-before-training",
+      "guideline_id": "esc-cr-2026",
+      "locator": "Table 4, contraindications to exercise training, new-onset AF/AFL entry",
+      "summary": "复核已确认新发房颤或房扑时，可查此条的训练前资格讨论。",
+      "event_types": [
+        "af_suspected",
+        "afl_suspected"
+      ],
+      "scope": {
+        "scenario": [
+          "supervised_training",
+          "home_training"
+        ],
+        "phase": [
+          "pre_session"
+        ],
+        "af_status": [
+          "confirmed_new_onset"
+        ]
+      },
+      "keywords": [
+        "新发",
+        "房颤",
+        "房扑",
+        "new onset"
+      ],
+      "exceptions": [
+        "训练资格条款；本次监测首次发现与临床确认新发需分别记录。"
+      ],
+      "review_status": "source_verified"
+    },
+    {
+      "clause_id": "esc-af-2024-ecg-confirmation",
+      "guideline_id": "esc-af-2024",
+      "locator": "Section 3.2, Diagnostic criteria for atrial fibrillation",
+      "summary": "复核疑似房颤的诊断证据时，查阅该节关于心电图确认和动态心电图记录时长的讨论。",
+      "event_types": [
+        "af_suspected"
+      ],
+      "scope": {},
+      "keywords": [
+        "房颤",
+        "疑似",
+        "ecg",
+        "atrial fibrillation"
+      ],
+      "exceptions": [
+        "引用用于核对诊断证据；保留实际条带与临床复核状态。"
+      ],
+      "review_status": "source_verified"
+    },
+    {
+      "clause_id": "jcs-jacr-cr-2021-new-arrhythmia-exercise",
+      "guideline_id": "jcs-jacr-cr-2021",
+      "locator": "Table 20, relative criteria, new arrhythmia entry",
+      "summary": "新出现的节律异常在此表归入训练中相对终止指征，应结合当时的症状与监测信息复核。",
+      "event_types": [
+        "af_suspected",
+        "afl_suspected"
+      ],
+      "scope": {
+        "scenario": [
+          "supervised_training"
+        ],
+        "phase": [
+          "exercise"
+        ],
+        "af_status": [
+          "confirmed_new_onset"
+        ]
+      },
+      "keywords": [
+        "运动中",
+        "新发",
+        "arrhythmia"
+      ],
+      "exceptions": [
+        "此处仅索引监督训练的相关条目，不用于运动试验条件匹配。"
+      ],
+      "review_status": "source_verified"
+    },
+    {
+      "clause_id": "cn-hf-2024-exercise-eligibility",
+      "guideline_id": "cn-hf-2024",
+      "locator": "心衰的管理／五、运动康复",
+      "summary": "稳定性心衰的运动康复资格需结合心功能分级和合并症。该节亦列出需要评估的禁忌与监护情形。",
+      "event_types": [
+        "exercise_eligibility"
+      ],
+      "scope": {
+        "scenario": [
+          "supervised_training",
+          "home_training"
+        ],
+        "phase": [
+          "pre_session"
+        ],
+        "population": [
+          "heart_failure"
+        ]
+      },
+      "keywords": [
+        "稳定性心衰",
+        "训练前",
+        "运动禁忌"
+      ],
+      "exceptions": [],
+      "review_status": "source_verified"
+    },
+    {
+      "clause_id": "cn-hf-cr-2020-new-af-eligibility",
+      "guideline_id": "cn-hf-cr-2020",
+      "locator": "二、运动处方／（一）慢性心衰运动康复适应证与禁忌证",
+      "summary": "该共识在慢性心衰运动康复资格评估中列出新发房颤或房扑。",
+      "event_types": [
+        "af_suspected",
+        "afl_suspected"
+      ],
+      "scope": {
+        "scenario": [
+          "supervised_training",
+          "home_training"
+        ],
+        "phase": [
+          "pre_session"
+        ],
+        "population": [
+          "heart_failure"
+        ],
+        "af_status": [
+          "confirmed_new_onset"
+        ]
+      },
+      "keywords": [
+        "房颤",
+        "房扑",
+        "新发"
+      ],
+      "exceptions": [
+        "用于训练资格复核，需核实临床确认状态。"
+      ],
+      "review_status": "source_verified"
+    },
+    {
+      "clause_id": "jcs-jacr-cr-2021-af-exercise-intensity",
+      "guideline_id": "jcs-jacr-cr-2021",
+      "locator": "Chapter III, 2.1.2 Intensity of Exercise, atrial fibrillation and exercise prescription discussion",
+      "summary": "既知房颤时，可查该节的心肺运动试验与运动强度评估说明，并核对已经记录的个体运动处方。",
+      "event_types": [
+        "af_suspected",
+        "exercise_intensity"
+      ],
+      "scope": {
+        "scenario": [
+          "supervised_training",
+          "home_training"
+        ],
+        "phase": [
+          "pre_session",
+          "exercise"
+        ],
+        "population": [
+          "heart_failure"
+        ],
+        "af_status": [
+          "known_af"
+        ]
+      },
+      "keywords": [
+        "房颤",
+        "运动强度",
+        "borg",
+        "exercise intensity"
+      ],
+      "exceptions": [
+        "按本次有效的临床处方记录强度方法。"
+      ],
+      "review_status": "source_verified"
+    }
+  ]
+}

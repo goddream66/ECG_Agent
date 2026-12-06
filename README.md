@@ -44,10 +44,13 @@ AF Profile JSON 需要显式提供 `profile_id`、`version`、`activation_window
 
 ## 状态快照与恢复
 
+新监测流默认使用 VitalAgent 式生理记忆。最近 5 分钟用于短期心率和节律证据，最近 1 小时用于心率、RR 和 HRV 汇总，长期心率基线根据可用的中期数据渐进更新。查询可用 `--view physiology` 返回信号定位、滚动状态和最近告警。已有监测流恢复时沿用已登记的配置。
+
 每窗写入不可变的质量、测量及事件证据，并为相应监测流登记状态更新任务。文件回放通常每 12 窗及结束时提交快照，持续监测按窗提交。状态投影有自己的检查点。证据已入库但快照任务未完成时，可用 `project` 恢复。旧数据库可用 `project --backfill` 补建证据索引。补建时使用实际提交时间。
 
 ```powershell
 python -m agent.cli --db runtime/iridia.sqlite3 query --patient PATIENT_ID --stream iridia-v1 state --state-mode recorded
+python -m agent.cli --db runtime/iridia.sqlite3 query --patient PATIENT_ID --stream iridia-v1 state --view physiology
 python -m agent.cli --db runtime/iridia.sqlite3 query --patient PATIENT_ID --stream iridia-v1 state --state-mode reconstructed --until 2026-01-02T00:00:00Z --available-by 2026-12-02T12:00:00Z
 python -m agent.cli --db runtime/iridia.sqlite3 project --patient PATIENT_ID --stream iridia-v1
 python -m agent.cli --db runtime/iridia.sqlite3 backup runtime/iridia-backup.sqlite3
@@ -87,10 +90,29 @@ python -m agent.cli --db runtime/state.sqlite3 monitor --patient p001 --stream l
 
 可用 Ctrl+C 停止，再用相同命令和数据库恢复。省略 `--follow` 会读到文件末尾并退出。保留原始文件，JSONL 只追加，WFDB 录制保持原样。输入按时间排序。完全重复的窗口会去重，冲突、迟到和重叠窗口会报错。缺口在下一窗口到达时记录。WFDB 末尾不足一整窗的样本保留在原始文件中。
 
-两个入口均支持 `--profile path/to/profile.json`。可配置 `window_seconds`、`short_seconds`、`medium_seconds`、`baseline_seconds`、`baseline_min_windows`、`confirm_windows`、`recover_windows`。同一患者及监测流绑定同一处理配置，变更配置使用新的 stream ID。默认记录信号缺口和持续低质量事件。实验时可显式设置 `experimental_hr_min` 或 `experimental_hr_max` 来验证事件过程。测量与内部提醒用于研究。
+两个入口均支持 `--profile path/to/profile.json`。可配置 `window_seconds`、`short_seconds`、`medium_seconds`、`baseline_min_windows`、`confirm_windows`、`recover_windows`。`memory_model: "legacy"` 可选择旧版固定回看基线，此时 `baseline_seconds` 控制回看范围。同一患者及监测流绑定同一处理配置，变更配置使用新的 stream ID。默认记录信号缺口和持续低质量事件。实验时可显式设置 `experimental_hr_min` 或 `experimental_hr_max` 来验证事件过程。测量与内部提醒用于研究。
 
 ## 代码与数据位置
 
 在 Hong 运行时，代码放在 `/home/gaojiajun/ECG_Agent`。原始数据、SQLite 数据库和实验输出放在 `/data/1shared/gaojiajun/ECG_Agent`，并用 `--db` 指定数据库路径。项目仓库为 [goddream66/ECG_Agent](https://github.com/goddream66/ECG_Agent)。
 
-信号接入在 `agent/data.py`，波形测量在 `agent/encoder.py`，主动监测在 `agent/proactive.py`，查询与证据验证在 `agent/core.py`，持久化在 `agent/state.py`。设计决策和后续验收见 [待细化设计](docs/待细化设计.md)。
+实验工作流从本地开始。先在本地修改和测试代码，需要在 Hong 做实验时，把本次实验代码提交到 GitHub 项目，再从 Hong 上 `/home/gaojiajun` 下的代码检出中拉取并运行对应提交。记录 Git 提交号。数据集、运行数据库、检查点、日志和实验结果统一放在 `/data/1shared/gaojiajun/ECG_Agent` 下。
+
+信号接入在 `agent/ingestion` 和 `agent/streaming`，波形测量在 `agent/processing`，主动监测在 `agent/proactive`，查询与证据验证在 `agent/core`，持久化在 `agent/repositories`。设计决策和后续验收见 [待细化设计](docs/待细化设计.md)。
+
+## 架构与设计对照
+
+[架构说明](docs/architecture.md) 对照 md 目录中的 13 份规范，列出了模块边界、规则回放和离线事件评价入口，以及真实数据验收前仍需核实的事项。
+
+[分模块改进设计](md/improvement/00_Architecture_and_Roadmap.md) 将 VitalAgent 和通用 Agent 架构映射到现有代码，覆盖信号与 AF、主动监测、问答工具、指南与 Judge，以及 Hong 对照实验。
+
+问答入口 `python -m agent.cli ask --help` 支持固定模板、模型路由和有界补查。模型只返回意图，调用方需要传入患者、流、事件时间和证据截止时间。历史告警解释也可直接使用 `query alert-detail`。
+
+康复报告可通过 `rehab-review --schema-version hf-rehab-review-2` 选择多窗证据包，生成的报告可继续用于 `rehab-judge-run`。离线运行和评测清单见 [评测协议](md/improvement/05_Evaluation_and_Hong_Experiments.md)。
+
+## 记忆机制
+
+- `event-history` 回看 AF 和运行事件的历史版本，支持双时间截点和分页。 [事件账本设计](md/improvement/06_Event_Ledger_Memory.md)
+- `rehab-context-add` 登记康复上下文版本，`rehab-review --session-id` 按复核知识截点读取。 [纵向患者记忆设计](md/improvement/07_Longitudinal_Patient_Memory.md)
+- `stream-progress` 查看原始发布、窗口提交、状态投影和 AF 工作器的持久化进度。 [流式恢复设计](md/improvement/08_Streaming_Recovery_Memory.md)
+- `ask --thread-id` 保存对话，`--follow-up same` 或 `--follow-up latest` 查询同一告警，`ask-history` 查看对话记录。 [对话与任务记忆设计](md/improvement/09_Conversation_and_Task_Memory.md)

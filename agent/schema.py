@@ -34,7 +34,7 @@ def stable_id(*parts) -> str:
 @dataclass(frozen=True)
 class MonitoringProfile:
     window_seconds: int = 10
-    short_seconds: int = 60
+    short_seconds: int | None = None
     medium_seconds: int = 3600
     baseline_seconds: int = 7 * 86400
     baseline_min_windows: int = 6
@@ -43,8 +43,21 @@ class MonitoringProfile:
     experimental_hr_min: float | None = None
     experimental_hr_max: float | None = None
     stride_seconds: int | None = None
+    specialty: dict | None = None
+    memory_model: str = "vitalagent"
 
     def __post_init__(self):
+        if self.memory_model not in ("vitalagent", "legacy"):
+            raise ValueError("unknown physiological memory model")
+        if self.short_seconds is None and type(self.medium_seconds) is int:
+            limit = 300 if self.memory_model == "vitalagent" else 60
+            object.__setattr__(self, "short_seconds", min(limit, self.medium_seconds))
+        if self.specialty is not None:
+            from agent.processing.specialty_profile import SpecialtyProfile
+
+            if not isinstance(self.specialty, dict):
+                raise ValueError("specialty must be a monitoring profile object")
+            SpecialtyProfile(**self.specialty)
         for field in (
             "window_seconds", "short_seconds", "medium_seconds", "baseline_seconds",
             "baseline_min_windows", "confirm_windows", "recover_windows",
@@ -74,6 +87,12 @@ class MonitoringProfile:
         step = width if self.stride_seconds is None else round(self.stride_seconds * fs)
         return width, step
 
+    @classmethod
+    def from_stream(cls, settings):
+        options = {key: value for key, value in settings.items() if key not in ("version", "analyzer")}
+        options.setdefault("memory_model", "legacy")
+        return cls(**options)
+
 
 @dataclass(frozen=True)
 class SignalWindow:
@@ -92,6 +111,8 @@ class SignalWindow:
     source_spans: tuple[dict, ...] = ()
     grid_anchor: int = 0
     preceding_gap: tuple[int, int] | None = None
+    preceding_gap_basis: str | None = None
+    source_asset_ids: tuple[str, ...] = ()
 
     def __post_init__(self):
         for field in ("patient_id", "stream_id", "record_id", "lead", "unit", "source_ref"):
