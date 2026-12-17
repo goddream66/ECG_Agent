@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import re
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -60,10 +59,18 @@ def alter(arm, kw, history):
 
 class Audit:
     """Transparent OpenAI client wrapper, including silent skips in the upstream runner."""
-    def __init__(self, client, arm, seed):
+    def __init__(self, client, arm, seed, prefix=()):
         self.chat = SimpleNamespace(completions=self)
         self.client, self.arm, self.seed = client, arm, seed
         self.calls, self.history = [], []
+        self.prefix = prefix
+
+    def remember(self, item, fn):
+        action = item["action"]
+        if self.arm == "guard" and action[0] in ("measure", "write") and action in self.history[-3:]:
+            fn.name, fn.arguments = "skim", '{"duration":300}'
+            item["override"] = ["skim", {"duration": 300}]
+        self.history.append(item.get("override", action))
 
     def create(self, **kw):
         alter(self.arm, kw, self.history)
@@ -74,6 +81,21 @@ class Audit:
         self.calls.append(item)
         if self.arm not in ("planning", "judge"):
             item["obs"] = obs
+        # Only reuse the common prefix. The hash covers model, messages, tools, seed
+        # and sampling settings. Upstream consumes just the first tool call.
+        index = len(self.calls) - 1
+        if index < len(self.prefix):
+            prior = self.prefix[index]
+            if prior["sha256"] == item["sha256"] and "action" in prior and "error" not in prior:
+                item.update(prior, replayed=True)
+                name, args = item["action"]
+                fn = SimpleNamespace(name=name, arguments=json.dumps(args))
+                self.remember(item, fn)
+                if "override" in item:
+                    self.prefix = ()
+                msg = SimpleNamespace(tool_calls=[SimpleNamespace(function=fn)])
+                return SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+            self.prefix = ()
         try:
             r = self.client.chat.completions.create(**kw)
             c = r.choices[0]
@@ -83,10 +105,7 @@ class Audit:
                 fn = tc[0].function
                 action = [fn.name, json.loads(fn.arguments or "{}")]
                 item["action"] = action
-                if self.arm == "guard" and action[0] in ("measure", "write") and action in self.history[-3:]:
-                    fn.name, fn.arguments = "skim", '{"duration":300}'
-                    item["override"] = ["skim", {"duration": 300}]
-                self.history.append(item.get("override", action))
+                self.remember(item, fn)
             return r
         except Exception as exc:
             item["error"] = str(exc)[:320]
@@ -113,7 +132,14 @@ def execute(job):
     if dest.exists():
         return
     start = time.monotonic()
-    audit = Audit(clients[port], arm, seed)
+    prefix = ()
+    if arm != "planning" and not arm.startswith("judge"):
+        prior = dest.parents[3] / "planning" / tier / s["task"] / dest.name
+        with gzip.open(prior) as f:
+            base = json.load(f)
+        assert base["id"] == s["id"] and base["seed"] == seed and base["errors"] == 0
+        prefix = base["calls"]
+    audit = Audit(clients[port], arm, seed, prefix)
     if arm.startswith("judge"):
         batch = 10 if arm == "judge_small" else 60
         result = judge.run_one(s, audit, MODEL, tier=tier, batch=batch, chunk_s=30)
@@ -122,6 +148,8 @@ def execute(job):
         budget = plan.budget_for(s, 60, skim_max=300) * (2 if arm == "budget" else 1)
         result = plan.run_one(s, audit, MODEL, tier=tier, max_rounds=budget, skim_max=300)
         result["budget"] = budget
+        if arm == "budget":
+            assert result["trajectory"][:len(prefix)] == base["trajectory"]
     errors = sum("error" in c or c.get("n_tools", 0) == 0 for c in audit.calls)
     result.update(arm=arm, tier=tier, record=s["record"], port=port, seed=seed, calls=audit.calls,
                   errors=errors, elapsed=round(time.monotonic()-start, 2))

@@ -3,7 +3,7 @@ import argparse
 import gzip
 import json
 import math
-from collections import Counter, defaultdict
+from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from statistics import mean
@@ -59,6 +59,11 @@ def planning(r, s, flags):
             if v["measurement"].get("dominant_rhythm") == "AF"]
     writes = [v["written"] for v in ops if "written" in v]
     valid = [w["interval"] for w in writes if 0 <= w["interval"][0] < w["interval"][1] <= w["t_recorded"]]
+    written_union = _merge(valid)
+    hit_union = _merge(hits)
+    covered_hits = sum(max(0, min(b, d)-max(a, c)) for a, b in hit_union for c, d in written_union)
+    consecutive = sum(a.get("measured_s") is not None and a.get("measured_s") == b.get("measured_s")
+                      and a["tool"] == b["tool"] for a, b in zip(ops, ops[1:]))
     end = max([b for a, b in scans] + [0])
     total = s["t1"]
     result = dict(coverage=end/total, measured=union_len(intervals)/total, complete=int(end >= total-.1),
@@ -68,6 +73,11 @@ def planning(r, s, flags):
                   measures=len(intervals), repeats=len(intervals)-len(set(map(tuple, intervals))),
                   dx_calls=sum(v["tool"] == "classify_rhythm" for v in measurements),
                   dx_pos=len(hits), writes=len(writes), invalid_writes=len(writes)-len(valid),
+                  consecutive=consecutive, positive_seconds=union_len(hits), committed_seconds=covered_hits,
+                  zero_with_hits=int(bool(hits) and not valid), written_seconds=union_len(valid),
+                  free_if_full=r["budget"]-math.ceil(total/300),
+                  early_finish=int(t[-1]["req_name"] == "finish" and end < total-.1),
+                  replayed=sum(bool(c.get("replayed")) for c in r["calls"]),
                   nonempty=int(len(writes) > 0), valid_score=score(s, valid),
                   partial=sum("You have confirmed an event" in v["obs"] and
                               '"dominant_rhythm": "sinus"' in v["obs"] for v in t),
@@ -78,7 +88,10 @@ def planning(r, s, flags):
         result["scan_label"] = score(s, [iv for iv in scans if tools.classify_rhythm(
             s["record"], s["pn_dir"], *iv)["dominant_rhythm"] == "AF"])
         if flags:
+            measured_union = _merge(intervals)
             result["prefix_30"] = score(s, [iv for iv in flags["dx30"] if iv[1] <= end])
+            result["measured_30"] = score(s, [iv for iv in flags["dx30"]
+                                                if any(a <= iv[0] and iv[1] <= b for a,b in measured_union)])
     return result
 
 
@@ -145,7 +158,7 @@ def analyze(out, selected):
                 continue
             summary[name] = round(mean(values), 6) if (arm == "fixed" or name in {
                 "score", "coverage", "measured", "valid_score", "commit_measured", "scan_label",
-                "auto_add", "prefix_30", "empty", "in_batch_score"}) else round(sum(values), 4)
+                "auto_add", "prefix_30", "measured_30", "empty", "in_batch_score"}) else round(sum(values), 4)
         baseline = "judge" if arm.startswith("judge") else "planning"
         if arm not in ("fixed", baseline):
             base = groups.get((baseline, tier, task), {})
