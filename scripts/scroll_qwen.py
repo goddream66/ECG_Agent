@@ -45,10 +45,12 @@ def alter(arm, kw, history):
         skim["parameters"]["properties"]["duration"]["description"] = "seconds to skim next (5-300)"
     if arm == "memory" and history:
         user["content"] += "\nPrevious four requested actions (oldest first): " + json.dumps(history[-4:])
-    if arm == "commit" and " | CONFIRMED AF (" in obs and "Now EXTEND the boundary:" in obs:
+    dx_extend = " | CONFIRMED AF (" in obs and "Now EXTEND the boundary:" in obs
+    rr_extend = " | CONFIRMED event-like (rr_irregularity" in obs and "Now EXTEND:" in obs
+    if arm == "commit" and (dx_extend or (rr_extend and "classify_rhythm" not in system["content"])):
         span = re.search(r"measured \[([\d.]+), ([\d.]+)\]", obs)
         if span:
-            user["content"] = obs.split("Now EXTEND the boundary:")[0] + (
+            user["content"] = obs.split("Now EXTEND")[0] + (
                 f"Call write(start={span[1]},end={span[2]}) NOW. The ledger merges touching "
                 "intervals. Continue forward after writing instead of probing adjacent windows.")
     if arm == "partial" and "You have confirmed an event" in obs:

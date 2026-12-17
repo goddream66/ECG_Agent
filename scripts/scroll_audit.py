@@ -57,8 +57,8 @@ def planning(r, s, flags):
     measurements = [v for v in ops if "measured_s" in v]
     longest = max((sum(1 for _ in group) for measuring, group in
                    groupby(ops, lambda v: "measured_s" in v) if measuring), default=0)
-    extend = [(u, c) for u, c in zip(t, r["calls"]) if " | CONFIRMED AF (" in u["obs"]
-              and "Now EXTEND the boundary:" in u["obs"]]
+    cue = " | CONFIRMED AF (" if r["tier"] == "signal+dx" else " | CONFIRMED event-like (rr_irregularity"
+    extend = [(u, c) for u, c in zip(t, r["calls"]) if cue in u["obs"] and "Now EXTEND" in u["obs"]]
     intervals = [v["measured_s"] for v in measurements]
     hits = [v["measured_s"] for v in measurements
             if v["measurement"].get("dominant_rhythm") == "AF"]
