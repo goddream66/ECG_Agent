@@ -18,7 +18,7 @@ from ecgscroll import run_llm_fc as judge, run_llm_skim as plan
 TASKS = ("episode_detection", "burden_quantification")
 TIERS = ("signal+dx", "signal")
 ARMS = ("planning", "judge", "budget", "memory", "instructions", "partial", "guard",
-        "judge_rr", "judge_small", "peak")
+        "judge_rr", "judge_small", "peak", "finish_guard")
 MODEL = "Qwen3-8B"
 
 
@@ -67,7 +67,9 @@ class Audit:
 
     def remember(self, item, fn):
         action = item["action"]
-        if self.arm == "guard" and action[0] in ("measure", "write") and action in self.history[-3:]:
+        duplicate = self.arm == "guard" and action[0] in ("measure", "write") and action in self.history[-3:]
+        premature = self.arm == "finish_guard" and action[0] == "finish" and "stream_end=False" in item["obs"]
+        if duplicate or premature:
             fn.name, fn.arguments = "skim", '{"duration":300}'
             item["override"] = ["skim", {"duration": 300}]
         self.history.append(item.get("override", action))

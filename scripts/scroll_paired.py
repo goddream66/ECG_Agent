@@ -13,15 +13,17 @@ PAIRED = [0, 2, 4, 6, 11, 12, 21, 25]
 ARMS = ["budget", "memory", "instructions", "partial", "peak", "guard"]
 
 
-def jobs(out):
+def jobs(out, extra=False):
     script = Path(__file__).with_name("scroll_qwen.py")
     for task in TASKS:
         rows = samples(task)
-        for i in PAIRED:
+        for i in (range(len(rows)) if extra else PAIRED):
             filename = rows[i]["id"] + ".json.gz"
-            for base, tier, arms in [("planning", "signal+dx", ARMS),
-                                     ("judge", "signal+dx", ["judge_small"]),
-                                     ("judge", "signal", ["judge_rr"])]:
+            groups = [("planning", "signal+dx", ARMS), ("judge", "signal+dx", ["judge_small"]),
+                      ("judge", "signal", ["judge_rr"])]
+            if extra:
+                groups = [("planning", "signal+dx", ["finish_guard"])]
+            for base, tier, arms in groups:
                 baseline = out / base / tier / task / filename
                 targets = [out / arm / tier / task / filename for arm in arms]
                 if all(f.exists() for f in targets):
@@ -34,8 +36,9 @@ def jobs(out):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("out", type=Path)
+    p.add_argument("--finish-guard", action="store_true", help="exploratory test on all 30 +dx records")
     args = p.parse_args()
-    pending = list(jobs(args.out))
+    pending = list(jobs(args.out, args.finish_guard))
     active, failed = {}, []
     print("queued", len(pending), flush=True)
     while pending or active:
@@ -45,6 +48,8 @@ def main():
                     failed.append(str(base))
                 del active[base]
         for job in pending.copy():
+            if args.finish_guard and len(active) >= 5:
+                break
             baseline, targets, cmd = job
             if not baseline.exists():
                 continue
