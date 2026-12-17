@@ -88,6 +88,10 @@ class Audit:
         index = len(self.calls) - 1
         if index < len(self.prefix):
             prior = self.prefix[index]
+            if prior["sha256"] == item["sha256"] and "error" in prior:
+                # Match the upstream fallback, including the error text visible next turn.
+                item.update(prior, replayed=True)
+                raise RuntimeError(prior["error"])
             if prior["sha256"] == item["sha256"] and prior.get("n_tools") == 0 and "error" not in prior:
                 item.update(prior, replayed=True)
                 return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=[]))])
@@ -143,8 +147,6 @@ def execute(job):
         with gzip.open(prior) as f:
             base = json.load(f)
         assert base["id"] == s["id"] and base["seed"] == seed
-        if any("error" in c for c in base["calls"]):
-            raise ValueError(f"Check baseline transport or parse errors in {prior} before pairing.")
         prefix = base["calls"]
     audit = Audit(clients[port], arm, seed, prefix)
     if arm.startswith("judge"):

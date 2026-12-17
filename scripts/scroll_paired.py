@@ -56,11 +56,9 @@ def main():
             with gzip.open(baseline) as f:
                 r = json.load(f)
             if any("error" in c for c in r["calls"]):
-                print("Skipped due to API error", baseline, flush=True)
-                failed.append(str(baseline))
-            else:
-                print(time.strftime("%T"), "starting", targets[0].parents[2].name, baseline.name, flush=True)
-                active[baseline] = (subprocess.Popen(cmd), targets)
+                print("Baseline contains logged failures", baseline, flush=True)
+            print(time.strftime("%T"), "starting", targets[0].parents[2].name, baseline.name, flush=True)
+            active[baseline] = (subprocess.Popen(cmd), targets)
             pending.remove(job)
         if pending or active:
             time.sleep(8)
