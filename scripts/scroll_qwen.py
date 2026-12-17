@@ -18,7 +18,7 @@ from ecgscroll import run_llm_fc as judge, run_llm_skim as plan
 TASKS = ("episode_detection", "burden_quantification")
 TIERS = ("signal+dx", "signal")
 ARMS = ("planning", "judge", "budget", "memory", "instructions", "partial", "guard",
-        "judge_rr", "judge_small", "peak", "finish_guard")
+        "judge_rr", "judge_small", "peak", "finish_guard", "commit")
 MODEL = "Qwen3-8B"
 
 
@@ -45,6 +45,12 @@ def alter(arm, kw, history):
         skim["parameters"]["properties"]["duration"]["description"] = "seconds to skim next (5-300)"
     if arm == "memory" and history:
         user["content"] += "\nPrevious four requested actions (oldest first): " + json.dumps(history[-4:])
+    if arm == "commit" and " | CONFIRMED AF (" in obs and "Now EXTEND the boundary:" in obs:
+        span = re.search(r"measured \[([\d.]+), ([\d.]+)\]", obs)
+        if span:
+            user["content"] = obs.split("Now EXTEND the boundary:")[0] + (
+                f"Call write(start={span[1]},end={span[2]}) NOW. The ledger merges touching "
+                "intervals. Continue forward after writing instead of probing adjacent windows.")
     if arm == "partial" and "You have confirmed an event" in obs:
         frac = re.search(r'"af_frac": ([\d.]+)', obs)
         if frac and float(frac[1]) < 0.5:

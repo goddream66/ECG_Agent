@@ -7,6 +7,7 @@ from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from statistics import mean
+from itertools import groupby
 
 from ecgscroll import chunking, tools, verify
 from ecgscroll.stream import _merge
@@ -54,6 +55,10 @@ def planning(r, s, flags):
     ops = [v["info"] for v in t]
     scans = [v["skimmed_s"] for v in ops if "skimmed_s" in v]
     measurements = [v for v in ops if "measured_s" in v]
+    longest = max((sum(1 for _ in group) for measuring, group in
+                   groupby(ops, lambda v: "measured_s" in v) if measuring), default=0)
+    extend = [(u, c) for u, c in zip(t, r["calls"]) if " | CONFIRMED AF (" in u["obs"]
+              and "Now EXTEND the boundary:" in u["obs"]]
     intervals = [v["measured_s"] for v in measurements]
     hits = [v["measured_s"] for v in measurements
             if v["measurement"].get("dominant_rhythm") == "AF"]
@@ -73,6 +78,10 @@ def planning(r, s, flags):
                   measures=len(intervals), repeats=len(intervals)-len(set(map(tuple, intervals))),
                   dx_calls=sum(v["tool"] == "classify_rhythm" for v in measurements),
                   dx_pos=len(hits), writes=len(writes), invalid_writes=len(writes)-len(valid),
+                  max_run=longest, run_20=int(longest >= 20), extend=len(extend),
+                  extend_measure=sum(u["req_name"] == "measure" for u, _ in extend),
+                  extend_multi=sum(c.get("n_tools", 0)>1 for _, c in extend),
+                  extend_write=sum(u["req_name"] == "write" for u, _ in extend),
                   consecutive=consecutive, positive_seconds=union_len(hits), committed_seconds=covered_hits,
                   zero_with_hits=int(bool(hits) and not valid), written_seconds=union_len(valid),
                   free_if_full=r["budget"]-math.ceil(total/300),
@@ -157,7 +166,7 @@ def analyze(out, selected):
             if len(values) != len(group):
                 continue
             summary[name] = round(mean(values), 6) if (arm == "fixed" or name in {
-                "score", "coverage", "measured", "valid_score", "commit_measured", "scan_label",
+                "score", "coverage", "measured", "max_run", "valid_score", "commit_measured", "scan_label",
                 "auto_add", "prefix_30", "measured_30", "empty", "in_batch_score"}) else round(sum(values), 4)
         baseline = "judge" if arm.startswith("judge") else "planning"
         if arm not in ("fixed", baseline):

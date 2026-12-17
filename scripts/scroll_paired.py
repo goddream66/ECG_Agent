@@ -13,7 +13,7 @@ PAIRED = [0, 2, 4, 6, 11, 12, 21, 25]
 ARMS = ["budget", "memory", "instructions", "partial", "peak", "guard"]
 
 
-def jobs(out, extra=False):
+def jobs(out, extra=False, commit=False):
     script = Path(__file__).with_name("scroll_qwen.py")
     for task in TASKS:
         rows = samples(task)
@@ -23,6 +23,8 @@ def jobs(out, extra=False):
                       ("judge", "signal", ["judge_rr"])]
             if extra:
                 groups = [("planning", "signal+dx", ["finish_guard"])]
+            if commit:
+                groups = [("planning", "signal+dx", ["commit"])]
             for base, tier, arms in groups:
                 baseline = out / base / tier / task / filename
                 targets = [out / arm / tier / task / filename for arm in arms]
@@ -37,8 +39,11 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("out", type=Path)
     p.add_argument("--finish-guard", action="store_true", help="exploratory test on all 30 +dx records")
+    p.add_argument("--commit", action="store_true", help="test the post-first-write AF prompt on paired records")
     args = p.parse_args()
-    pending = list(jobs(args.out, args.finish_guard))
+    if args.finish_guard and args.commit:
+        p.error("choose one exploratory control")
+    pending = list(jobs(args.out, args.finish_guard, args.commit))
     active, failed = {}, []
     print("queued", len(pending), flush=True)
     while pending or active:
